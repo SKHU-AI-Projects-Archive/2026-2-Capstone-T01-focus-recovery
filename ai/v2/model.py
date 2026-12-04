@@ -70,6 +70,19 @@ or UNRELATED. The rationale must be one short sentence in your own words on a si
 copy text from the pages, and include no links, e-mail addresses or long numbers."""
 
 
+# Used when earlier pages of the window were already judged in an overlapping window: their stored
+# results are written into the reply by code and only the new page is generated.
+REUSE_NOTE = """
+Some pages of this window were already judged earlier; their results are written for you and are final.
+The reply is written one page at a time: continue the current page's object with its label and
+rationale only, then close it with "}."""
+
+
+def reuse_page_labels():
+    """AI_V2_REUSE_PAGE_LABELS=0 turns page-label reuse off (every window judges all three pages)."""
+    return os.getenv("AI_V2_REUSE_PAGE_LABELS", "1").strip() != "0"
+
+
 PAGE_REPLY = re.compile(r'(DIRECT|JUSTIFIED_DETOUR|UNRELATED)","rationale":"((?:[^"\\]|\\.)*)"')
 # Stop once the current page's object is closed or the model starts the next page's fields.
 PAGE_STOPS = ['"}', '","position"', '","visitId"']
@@ -152,16 +165,22 @@ class PageAnalysisModel:
         self.context._generate("Synthetic warm-up", max_new_tokens=4, system_prompt=SYSTEM_PROMPT,
                                max_time=self.timeout_seconds)
 
-    def guided_reply(self, prompt, body, scores, deadline):
+    def guided_reply(self, prompt, body, scores, deadline, fixed=None, guide=RETRY_NOTE):
         """Regeneration with the JSON skeleton written by code: per page the model only continues
         `{"position":k,"visitId":"<id>","label":"` with its label and rationale. A 4-bit model keeps
         merging pages into one object even when told not to; this makes that impossible. Each page is
         checked as soon as it is written; a rejected page is written once more with PAGE_NOTE. Returns
-        the assembled reply (validated like any other) or None when the time budget runs out."""
+        the assembled reply (validated like any other) or None when the time budget runs out.
+        fixed: {position: page} already judged in an overlapping window, written as is (not generated)."""
         reply, sources = '{"pageResults":[', source_texts(body["visits"])
         for visit, score in zip(body["visits"], scores):
             separator = "," if visit["position"] > 1 else ""
             opening = page_head(visit["position"], visit["visitId"])[len(separator):]
+            if fixed and visit["position"] in fixed:
+                page = fixed[visit["position"]]
+                reply += separator + opening + page["label"] + '","rationale":' + \
+                    json.dumps(page["rationale"], ensure_ascii=False) + "}"
+                continue
             head = reply + separator + opening
             for note in ("", PAGE_NOTE):
                 remaining = deadline - time.monotonic()
@@ -169,7 +188,7 @@ class PageAnalysisModel:
                     return None
                 try:
                     raw = self.context._generate(prompt, max_new_tokens=self.max_new_tokens,
-                                                 system_prompt=SYSTEM_PROMPT + RETRY_NOTE + note, max_time=remaining,
+                                                 system_prompt=SYSTEM_PROMPT + guide + note, max_time=remaining,
                                                  assistant_prefix=head, stop_strings=PAGE_STOPS)
                 finally:
                     release_gpu_memory()
@@ -187,8 +206,40 @@ class PageAnalysisModel:
             reply += separator + page
         return reply + ']}'
 
-    def analyze(self, body, cache_generation, cached_relevance=None):
-        """cached_relevance(visit) -> stored score or None; misses are embedded as before."""
+    def reused_pages(self, body, scores, cached_page):
+        """{position: page} for pages judged in an earlier overlapping window. Each stored page is
+        checked again against this window's sources (a rationale must not quote any of the three
+        pages); a page that fails is judged anew instead."""
+        if cached_page is None:
+            return {}
+        fixed, sources = {}, source_texts(body["visits"])
+        for visit, score in zip(body["visits"], scores):
+            stored = cached_page(visit)
+            if stored is None:
+                continue
+            page = {"position": visit["position"], "visitId": visit["visitId"],
+                    "label": stored["label"], "rationale": stored["rationale"]}
+            try:
+                fixed[visit["position"]] = validate_page(page, visit, score, sources)
+            except (ValueError, TypeError, V2Error):
+                continue
+        return fixed
+
+    def response(self, body, pages):
+        return {**{k: body[k] for k in ("apiContractVersion", "analysisId", "sessionId",
+                                       "windowId", "inputFingerprint")},
+                "pageResults": pages,
+                "modelVersions": {"embedding": self.embedding.model_name,
+                                  "context": self.context.config.version,
+                                  "prompt": PROMPT_VERSION, "labelGuide": LABEL_GUIDE_VERSION},
+                "analyzedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
+
+    def analyze(self, body, cache_generation, cached_relevance=None, cached_page=None):
+        """cached_relevance(visit) -> stored score or None; misses are embedded as before.
+        cached_page(visit) -> {"label", "rationale"} judged in an earlier window, or None. A page is
+        judged once and its first judgment is kept: stored pages are written into the reply and only
+        the new pages are generated. If that fails, the whole window is judged as before and the
+        stored pages still replace the model's answer for those positions."""
         started = time.monotonic()
         scores = []
         for v in body["visits"]:
@@ -198,7 +249,22 @@ class PageAnalysisModel:
                     body["goalText"], v["title"], v["content"], v["searchQuery"],
                     namespace=body["sessionId"], cache_generation=cache_generation)
             scores.append(score)
+        fixed = self.reused_pages(body, scores, cached_page)
+        if len(fixed) == len(body["visits"]):
+            return self.response(body, [fixed[v["position"]] for v in body["visits"]])
         prompt = user_prompt(body)
+        if fixed:
+            raw = self.guided_reply(prompt, body, scores, started + self.timeout_seconds, fixed, REUSE_NOTE)
+            if raw is not None and time.monotonic() - started <= self.timeout_seconds:
+                try:
+                    return self.response(body, validate_pages(raw, body["visits"], scores))
+                except (ValueError, TypeError, V2Error):
+                    pass  # Judge the whole window below; the stored pages are kept.
+        pages = self.judge_window(body, prompt, scores, started)
+        return self.response(body, [fixed.get(p["position"], p) for p in pages])
+
+    def judge_window(self, body, prompt, scores, started):
+        """All three pages from the model: one full reply, then one guided regeneration."""
         attempts = insufficient = 0
         format_retry = False  # Only after a malformed (not INSUFFICIENT_EVIDENCE) first reply.
         for _ in range(2):  # One regeneration only for invalid structured output.
@@ -217,7 +283,7 @@ class PageAnalysisModel:
                 break
             attempts += 1
             try:
-                pages = validate_pages(raw, body["visits"], scores)
+                return validate_pages(raw, body["visits"], scores)
             except (ValueError, TypeError, V2Error):
                 unjudgeable = insufficient_evidence(raw)
                 insufficient += unjudgeable
@@ -226,13 +292,6 @@ class PageAnalysisModel:
                 # would rule that answer out).
                 format_retry = not unjudgeable
                 continue
-            return {**{k: body[k] for k in ("apiContractVersion", "analysisId", "sessionId",
-                                           "windowId", "inputFingerprint")},
-                    "pageResults": pages,
-                    "modelVersions": {"embedding": self.embedding.model_name,
-                                      "context": self.context.config.version,
-                                      "prompt": PROMPT_VERSION, "labelGuide": LABEL_GUIDE_VERSION},
-                    "analyzedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
         if attempts and insufficient == attempts:
             raise Unjudgeable()
         raise V2Error(500, "AI_ANALYSIS_FAILED")

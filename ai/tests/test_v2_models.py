@@ -387,7 +387,8 @@ def test_slow_inference_keeps_slot_after_client_gives_up(client):
     assert replay.status_code == 200 and replay.json() == abandoned.result().json()
     assert len(context.calls) == 1
     assert http.post(ANALYZE, json=other).status_code == 200
-    assert len(context.calls) == 2 and not service.inference_lock.locked()
+    # Same three pages as `first`: their first judgments are reused, so no new generation.
+    assert len(context.calls) == 1 and not service.inference_lock.locked()
 
 
 def test_failed_inference_releases_slot_for_next_analysis(client):

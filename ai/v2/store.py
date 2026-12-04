@@ -7,6 +7,8 @@ abstractions already screened by validate_pages.
 - window_analysis: one row per analysisId (COMPLETED / UNJUDGEABLE / ANALYSIS_FAILED)
 - page_result:     the three page rows of a window, kept for every status so retraction can find them
 - page_relevance:  embedding scores reused across overlapping windows (same goal+page+model)
+- page_label:      the first label/rationale of a page, reused by later overlapping windows
+                   (same goal+page+context model+prompt); first judgment wins
 
 SQLite coordinates workers sharing one local file, like the retraction journal. Any storage
 error fails closed with AI_NOT_READY instead of silently skipping persistence or deletion.
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from v2.contracts import V2Error
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 STATUSES = ("COMPLETED", "UNJUDGEABLE", "ANALYSIS_FAILED")
 LABELS = ("DIRECT", "JUSTIFIED_DETOUR", "UNRELATED")
 
@@ -59,6 +61,17 @@ _MIGRATIONS = {
         "CREATE INDEX page_relevance_visit ON page_relevance(visit_id)",
         "CREATE INDEX page_relevance_session ON page_relevance(session_id)",
     ],
+    2: [
+        f"""CREATE TABLE page_label (
+            label_key TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            visit_id TEXT NOT NULL,
+            label TEXT NOT NULL CHECK (label IN {LABELS}),
+            rationale TEXT NOT NULL,
+            created_at TEXT NOT NULL)""",
+        "CREATE INDEX page_label_visit ON page_label(visit_id)",
+        "CREATE INDEX page_label_session ON page_label(session_id)",
+    ],
 }
 
 
@@ -76,6 +89,14 @@ def relevance_key(session_id, goal_text, visit, embedding_model):
     page = {k: visit[k] for k in ("title", "content", "searchQuery")}
     return _hash(["v2-relevance.1", session_id, visit["visitId"], _hash(goal_text), _hash(page),
                   embedding_model])
+
+
+def page_label_key(session_id, goal_text, visit, model_versions):
+    """Reuse a page judgment only for the same session, goal, exact page text and the same
+    context model, prompt and label guide (model_versions = response modelVersions)."""
+    page = {k: visit[k] for k in ("title", "content", "searchQuery", "isSearchResultPage")}
+    versions = [model_versions[k] for k in ("context", "prompt", "labelGuide")]
+    return _hash(["v2-page-label.1", session_id, visit["visitId"], _hash(goal_text), _hash(page), versions])
 
 
 class AnalysisResultStore:
@@ -129,13 +150,18 @@ class AnalysisResultStore:
             "SELECT semantic_relevance FROM page_relevance WHERE relevance_key=?", (key,)).fetchone())
         return None if row is None else row[0]
 
+    def get_page_label(self, key):
+        row = self._run(lambda db: db.execute(
+            "SELECT label, rationale FROM page_label WHERE label_key=?", (key,)).fetchone())
+        return None if row is None else {"label": row[0], "rationale": row[1]}
+
     def page_results(self, analysis_id):
         return self._run(lambda db: db.execute(
             "SELECT position, visit_id, label, semantic_relevance, rationale FROM page_result "
             "WHERE analysis_id=? ORDER BY position", (analysis_id,)).fetchall())
 
     # --- writes ---
-    def save_completed(self, body, response, embedding_model):
+    def save_completed(self, body, response, embedding_model, reuse_labels=True):
         def write(db):
             db.execute("BEGIN IMMEDIATE")
             self._upsert_window(db, body, "COMPLETED", None, json.dumps(response, ensure_ascii=False),
@@ -149,6 +175,10 @@ class AnalysisResultStore:
                            (relevance_key(body["sessionId"], body["goalText"], visit, embedding_model),
                             body["sessionId"], visit["visitId"], embedding_model,
                             page["semanticRelevance"], _now()))
+                if reuse_labels:
+                    db.execute("INSERT OR IGNORE INTO page_label VALUES (?, ?, ?, ?, ?, ?)",
+                               (page_label_key(body["sessionId"], body["goalText"], visit, response["modelVersions"]),
+                                body["sessionId"], visit["visitId"], page["label"], page["rationale"], _now()))
         self._run(write)
 
     def save_failure(self, body, status, error_code):
@@ -185,10 +215,12 @@ class AnalysisResultStore:
                 db.execute(f"DELETE FROM window_analysis WHERE analysis_id IN "
                            f"(SELECT analysis_id FROM page_result WHERE visit_id IN ({marks}))", chunk)
                 db.execute(f"DELETE FROM page_relevance WHERE visit_id IN ({marks})", chunk)
+                db.execute(f"DELETE FROM page_label WHERE visit_id IN ({marks})", chunk)
             for chunk in _chunks(sessions):
                 marks = ",".join("?" * len(chunk))
                 db.execute(f"DELETE FROM window_analysis WHERE session_id IN ({marks})", chunk)
                 db.execute(f"DELETE FROM page_relevance WHERE session_id IN ({marks})", chunk)
+                db.execute(f"DELETE FROM page_label WHERE session_id IN ({marks})", chunk)
         self._run(delete)
 
 

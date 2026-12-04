@@ -198,19 +198,19 @@ def test_parallel_duplicate(client, monkeypatch, kind):
     started, release = threading.Event(), threading.Event()
     if kind == "analysis":
         original = service.model.analyze
-        def slow(*args):
+        def slow(*args, **kwargs):
             started.set()
             assert release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
         monkeypatch.setattr(service.model, "analyze", slow)
         url, body = ANALYZE, analysis_request()
     else:
         import v2.service as module
         original = module.compose
-        def slow(*args):
+        def slow(*args, **kwargs):
             started.set()
             assert release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
         monkeypatch.setattr(module, "compose", slow)
         url, body = COMPOSE, composition_request()
     with ThreadPoolExecutor() as pool:
@@ -286,8 +286,8 @@ def test_schema_unavailable_is_not_ready(client, monkeypatch):
 def test_final_response_pairing_cannot_be_bypassed(client, monkeypatch, field):
     http, service = client
     original = service.model.analyze
-    def wrong(*args):
-        response = original(*args)
+    def wrong(*args, **kwargs):
+        response = original(*args, **kwargs)
         if field == "visitId":
             response["pageResults"][0][field] = response["pageResults"][1][field]
         else:

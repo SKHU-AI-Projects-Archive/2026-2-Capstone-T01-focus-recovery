@@ -11,7 +11,7 @@ from v2.contracts import V2Error, check
 from v2.model import PageAnalysisModel
 from v2.retractions import RetractionJournal
 from v2.service import V2Service
-from v2.store import AnalysisResultStore, result_store_from_env
+from v2.store import SCHEMA_VERSION, AnalysisResultStore, result_store_from_env
 
 ANALYZE = "/api/ai/analyses"
 INSUFFICIENT = '{"error":"INSUFFICIENT_EVIDENCE"}'
@@ -187,7 +187,7 @@ def test_schema_version_and_permissions(tmp_path):
     AnalysisResultStore(path)
     AnalysisResultStore(path)  # Reopening an existing DB is idempotent.
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         db.execute("PRAGMA user_version = 99")
     with pytest.raises(V2Error) as error:
         AnalysisResultStore(path)

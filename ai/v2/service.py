@@ -4,7 +4,7 @@ from collections import OrderedDict
 from copy import deepcopy
 
 from v2.contracts import V2Error, check, compose, request_dto
-from v2.store import relevance_key
+from v2.store import page_label_key, relevance_key
 
 
 def synthetic_enabled():
@@ -41,7 +41,8 @@ class RequestRegistry:
 
 
 class V2Service:
-    def __init__(self, inference_lock=None, capacity=1000, privacy_store=None, result_store=None):
+    def __init__(self, inference_lock=None, capacity=1000, privacy_store=None, result_store=None,
+                 label_capacity=20000):
         self.model = None
         self.lock = threading.RLock()
         self.inference_lock = inference_lock or threading.Lock()
@@ -53,6 +54,8 @@ class V2Service:
         self.privacy_revision = -1
         # Optional durable results (v2.store.AnalysisResultStore); None keeps memory-only receipts.
         self.result_store = result_store
+        # First page judgments for overlapping windows when no result store is configured (bounded).
+        self.page_labels, self.label_capacity = OrderedDict(), label_capacity
 
     def load(self, legacy_state):
         if not synthetic_enabled():
@@ -133,12 +136,14 @@ class V2Service:
                         self._privacy_check(body)
                         if generation != self.generation:
                             raise V2Error(409, "PRIVACY_RETRACTED")
+                    cached_page = self._page_lookup(body, model, store)
                     if store is None:
-                        response = model.analyze(body, cache_generation)
+                        response = model.analyze(body, cache_generation, cached_page=cached_page)
                     else:
                         embedding_model = model.embedding.model_name
                         response = model.analyze(body, cache_generation, cached_relevance=lambda v: store.get_relevance(
-                            relevance_key(body["sessionId"], body["goalText"], v, embedding_model)))
+                            relevance_key(body["sessionId"], body["goalText"], v, embedding_model)),
+                            cached_page=cached_page)
                 finally:
                     self.inference_lock.release()
             response = check("CompositionResponse" if kind == "compose" else "AnalysisResponse", response)
@@ -157,7 +162,10 @@ class V2Service:
                     raise V2Error(409, "PRIVACY_RETRACTED")
                 if store is not None:
                     # Persist inside the privacy-checked section so a retraction cannot race it.
-                    store.save_completed(body, response, model.embedding.model_name)
+                    from v2.model import reuse_page_labels
+                    store.save_completed(body, response, model.embedding.model_name, reuse_labels=reuse_page_labels())
+                elif kind != "compose" and self._reuse_enabled():
+                    self._remember_pages(body, response)
                 token["response"], token["running"] = deepcopy(response), False
             return response
         except BaseException as exc:
@@ -170,6 +178,37 @@ class V2Service:
             if not isinstance(exc, Exception):
                 raise
             raise V2Error(500, "AI_COMPOSITION_FAILED" if kind == "compose" else "AI_ANALYSIS_FAILED") from None
+
+    @staticmethod
+    def _reuse_enabled():
+        from v2.model import reuse_page_labels
+        return reuse_page_labels()
+
+    def _page_lookup(self, body, model, store):
+        """cached_page(visit) for model.analyze, or None when reuse is off."""
+        from v2.model import LABEL_GUIDE_VERSION, PROMPT_VERSION, reuse_page_labels
+        if not reuse_page_labels():
+            return None
+        versions = {"context": model.context.config.version, "prompt": PROMPT_VERSION,
+                    "labelGuide": LABEL_GUIDE_VERSION}
+
+        def lookup(visit):
+            key = page_label_key(body["sessionId"], body["goalText"], visit, versions)
+            if store is not None:
+                return store.get_page_label(key)
+            with self.lock:
+                page = self.page_labels.get(key)
+                return None if page is None else dict(page)
+        return lookup
+
+    def _remember_pages(self, body, response):
+        """Memory-only mode: keep the first judgment of each page (caller holds self.lock)."""
+        for visit, page in zip(body["visits"], response["pageResults"]):
+            key = page_label_key(body["sessionId"], body["goalText"], visit, response["modelVersions"])
+            if key not in self.page_labels:
+                self.page_labels[key] = {"label": page["label"], "rationale": page["rationale"]}
+            while len(self.page_labels) > self.label_capacity:
+                self.page_labels.popitem(last=False)
 
     def _record_failure(self, store, body, exc, generation):
         """Keep UNJUDGEABLE (insufficient evidence) apart from ANALYSIS_FAILED (error/timeout).
@@ -199,6 +238,7 @@ class V2Service:
             self.generation += 1
             self.compositions.entries.clear()
             self.analyses.entries.clear()
+            self.page_labels.clear()
             if self.model is not None:
                 self.model.embedding.invalidate_cache()
             if self.result_store is not None:
