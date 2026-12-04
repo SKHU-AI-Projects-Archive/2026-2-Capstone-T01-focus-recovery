@@ -234,9 +234,15 @@ AI_V2_PROFILE=synthetic-test AI_V2_ENABLED=1 uvicorn main:app --port 8000
 | `window_analysis` | analysisId별 상태(`COMPLETED`/`UNJUDGEABLE`/`ANALYSIS_FAILED`), inputFingerprint, 완료 응답 |
 | `page_result` | Window의 3개 페이지(visitId, label, semanticRelevance, rationale). 실패 시 visitId만 기록 |
 | `page_relevance` | 같은 세션·visit·목표·본문·Embedding 모델이면 재사용하는 관련성 점수 |
+| `page_label` | 페이지의 첫 판정(label, rationale). 같은 세션·visit·목표·본문·Context 모델·프롬프트 버전이면 다음 Window에서 재사용 |
 
 - 같은 analysisId·같은 fingerprint는 재시작 후에도 추론 없이 저장된 응답을 반환하고, 다른 fingerprint는 `ANALYSIS_ID_CONFLICT`입니다. 실패 기록은 재요청을 막지 않으며 완료 기록은 실패로 덮어쓰지 않습니다.
 - 겹치는 Window의 페이지는 저장된 Embedding 점수를 재사용합니다. 목표나 본문이 바뀌면 다시 계산합니다.
+- **페이지 판정 재사용:** 한 페이지는 처음 판정한 label·rationale을 이후 겹치는 Window에서도 그대로 씁니다. 이미 판정한 페이지는 코드가 응답 JSON에 채워 넣고, Context 모델은 새 페이지만 이어서 생성합니다. 같은 페이지의 라벨이 Window마다 바뀌지 않고 생성 시간이 줄어듭니다.
+  - 새 페이지 생성이 두 번 거절되면 예전처럼 Window 전체를 판정하되, 이미 판정한 페이지는 저장된 판정으로 유지합니다.
+  - 저장된 rationale이 이번 Window의 페이지 본문을 인용하게 되면 그 페이지는 다시 판정합니다.
+  - 결과 DB가 없으면 프로세스 메모리(최대 20,000개)에만 보관합니다. 철회(격리) 시 함께 지웁니다.
+  - 대신 처음 판정할 때 뒤 맥락(다음 방문)은 반영되지 않습니다. `AI_V2_REUSE_PAGE_LABELS=0`이면 예전처럼 매 Window 세 페이지를 모두 판정합니다.
 - `UNJUDGEABLE`은 모든 생성 시도가 `INSUFFICIENT_EVIDENCE`인 경우, `ANALYSIS_FAILED`는 형식 오류·추론 예외·대기 timeout입니다. BE 호환을 위해 응답 코드는 둘 다 기존 `AI_ANALYSIS_FAILED`입니다.
 - 목표·제목·본문·검색어 원문은 저장하지 않고 SHA-256 해시만 키로 사용합니다.
 - visit/session 철회(격리) 시 관련 행을 모두 삭제하고 이후 요청은 `PRIVACY_RETRACTED`입니다. DB 오류는 저장·삭제를 건너뛰지 않고 `AI_NOT_READY`로 실패합니다.

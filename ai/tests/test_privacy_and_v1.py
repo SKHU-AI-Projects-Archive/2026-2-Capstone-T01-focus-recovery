@@ -29,10 +29,10 @@ def test_inflight_quarantine_generation_barrier(client, monkeypatch):
     body = analysis_request()
     started, release = threading.Event(), threading.Event()
     original = service.model.analyze
-    def slow(*args):
+    def slow(*args, **kwargs):
         started.set()
         assert release.wait(5)
-        return original(*args)
+        return original(*args, **kwargs)
     monkeypatch.setattr(service.model, "analyze", slow)
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(http.post, ANALYZE, json=body)

@@ -100,10 +100,10 @@ def test_inflight_other_worker_retraction_blocks_late_registry_store(synthetic, 
     r = retraction(body)
     entered, release = threading.Event(), threading.Event()
     original = worker.model.analyze
-    def delayed(*args):
+    def delayed(*args, **kwargs):
         if moment == 'during':
             entered.set(); assert release.wait(5)
-        result = original(*args)
+        result = original(*args, **kwargs)
         if moment == 'before-return':
             entered.set(); assert release.wait(5)
         return result
