@@ -114,7 +114,7 @@ def test_unjudgeable_and_failed_are_distinct_and_retryable(stored):
     assert status_of(store, body["analysisId"]) == "UNJUDGEABLE"
     assert [r[2] for r in store.page_results(body["analysisId"])] == [None, None, None]
 
-    service.model.context.outputs = ["not json", INSUFFICIENT]
+    service.model.context.outputs = ["not json", INSUFFICIENT, INSUFFICIENT]
     assert http.post(ANALYZE, json=body).status_code == 500
     assert status_of(store, body["analysisId"]) == "ANALYSIS_FAILED"
 

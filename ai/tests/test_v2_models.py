@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import FakeContext, FakeEmbedding, analysis_request, signed
+from conftest import FAKE_PAGES, FakeContext, FakeEmbedding, analysis_request, signed
 from models.embedding import LocalSemanticEmbeddingModel
 from v2.contracts import V2Error
 from v2.model import PageAnalysisModel, user_prompt
@@ -42,10 +42,10 @@ def test_model_invalid_output_fails_after_one_retry(client, mutation, capsys):
     raw = json.dumps(output)
     if mutation == "not-json": raw = "SENSITIVE_MODEL_SECRET"
     if mutation == "duplicate-key": raw = '{"pageResults":[],"pageResults":[]}'
-    service.model.context.outputs = [raw, raw]
+    service.model.context.outputs = [raw, raw, raw]  # first reply, then page 1 of the guided retry twice
     response = http.post(ANALYZE, json=body)
     failure(response, 500, "AI_ANALYSIS_FAILED")
-    assert len(service.model.context.calls) == 2
+    assert len(service.model.context.calls) == 3
     logs = capsys.readouterr()
     assert "SENSITIVE_MODEL_SECRET" not in logs.out + logs.err + response.text
 
@@ -279,14 +279,53 @@ def test_malformed_reply_is_regenerated_page_by_page_with_code_written_skeleton(
     assert [p["label"] for p in response.json()["pageResults"]] == ["DIRECT", "JUSTIFIED_DETOUR", "UNRELATED"]
 
 
-@pytest.mark.parametrize("continuation", ['FOCUSED","rationale":"x"}', 'DIRECT"}', 'DIRECT","rationale":"unterminated'])
-def test_guided_page_with_invalid_continuation_fails_without_repair(client, continuation):
+BAD_PAGES = ['FOCUSED","rationale":"x"}', 'DIRECT"}', 'DIRECT","rationale":"unterminated',
+             'DIRECT","rationale":"   "}', 'DIRECT","rationale":"line\nbreak"}', 'DIRECT","rationale":"Call 0101234567 now."}']
+
+
+@pytest.mark.parametrize("continuation", BAD_PAGES)
+def test_guided_page_rejected_twice_fails_without_repair(client, continuation):
+    from v2.model import PAGE_NOTE
+    http, service = client
+    body = analysis_request()
+    prefix = '{"pageResults":[{"position":1,"visitId":"%s","label":"' % body["visits"][0]["visitId"]
+    service.model.context.outputs = ["not-json", prefix + continuation, prefix + continuation]
+    failure(http.post(ANALYZE, json=body), 500, "AI_ANALYSIS_FAILED")
+    calls = service.model.context.calls
+    assert len(calls) == 3  # the bad page is written once more, then it stops
+    assert not calls[1][1]["system_prompt"].endswith(PAGE_NOTE) and calls[2][1]["system_prompt"].endswith(PAGE_NOTE)
+    assert calls[2][1]["assistant_prefix"] == prefix  # the rejected page text is never fed back
+
+
+@pytest.mark.parametrize("continuation", BAD_PAGES)
+def test_guided_page_rejected_once_is_rewritten_with_page_note(client, continuation):
+    from v2.model import PAGE_NOTE
     http, service = client
     body = analysis_request()
     prefix = '{"pageResults":[{"position":1,"visitId":"%s","label":"' % body["visits"][0]["visitId"]
     service.model.context.outputs = ["not-json", prefix + continuation]
-    failure(http.post(ANALYZE, json=body), 500, "AI_ANALYSIS_FAILED")
-    assert len(service.model.context.calls) == 2  # stops at the first bad page
+    response = http.post(ANALYZE, json=body)
+    assert response.status_code == 200
+    calls = service.model.context.calls
+    assert len(calls) == 5 and calls[2][1]["system_prompt"].endswith(PAGE_NOTE)
+    assert not any(options["system_prompt"].endswith(PAGE_NOTE) for _, options in calls[3:])  # only that page
+    assert [p["label"] for p in response.json()["pageResults"]] == ["DIRECT", "JUSTIFIED_DETOUR", "UNRELATED"]
+
+
+def test_guided_page_copying_source_text_is_rewritten(client):
+    http, service = client
+    body = analysis_request()
+    copied = " ".join(body["visits"][1]["content"].split())[:60]
+    assert len(copied) >= 40
+    ids = [v["visitId"] for v in body["visits"]]
+    head = ('{"pageResults":[{"position":1,"visitId":"%s","label":"DIRECT","rationale":"%s"},'
+            '{"position":2,"visitId":"%s","label":"') % (ids[0], FAKE_PAGES[0][1], ids[1])
+    service.model.context.outputs = ["not-json", head[:head.index('DIRECT')] + 'DIRECT","rationale":"%s"}' % FAKE_PAGES[0][1],
+                                     head + 'JUSTIFIED_DETOUR","rationale":"%s"}' % copied]
+    response = http.post(ANALYZE, json=body)
+    assert response.status_code == 200
+    assert len(service.model.context.calls) == 5  # page 2 written twice
+    assert copied not in response.json()["pageResults"][1]["rationale"]
 
 
 def test_insufficient_evidence_retry_keeps_refusal_possible(client):
