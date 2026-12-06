@@ -55,6 +55,7 @@ AI Service가 반환한 분석 결과를 검증한 뒤
 
 - `RETURN_TO_GOAL`
 - `CONTINUE_BROWSING`
+- `END_SESSION` (알림에서 종료 선택. 실제 세션 종료는 기존 종료 API로 별도 확인)
 
 사용자 선택은 AI 분석 결과가 아니라 실제 표시된 알림의 `alertId`에 연결합니다.
 

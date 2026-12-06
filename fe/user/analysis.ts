@@ -3,7 +3,7 @@ import { getSession, SessionEndError } from '../src/api/session-end';
 import { serialExecutor } from '../src/background/serial';
 import { matchesDecision, readV2Status, V2StatusClient, type V2Status } from '../src/v2/status';
 import type { V2Runtime } from '../src/v2/runtime';
-import type { FixedAlertSubmission, UserAlertSubmission } from '../src/v2/state';
+import type { FixedAlertSubmission, Stamp, UserAlertSubmission } from '../src/v2/state';
 import { fixedAccessBlocks, fixedSlot, readFixedCandidate, requestFixedCandidate } from './fixed-interval';
 import { FIXED_INTERVAL_MS } from './mock-config';
 import { alertUrl, parseAlertKey, type AlertCommand, type AlertDetail, type FixedAlertStatus, type UserSnapshot } from './protocol';
@@ -374,8 +374,15 @@ export function installUserAnalysis(runtime: V2Runtime, ready: Promise<void>) {
   const submissionFor = (viewId: string) => submissions()?.find(a => a.viewId === viewId);
   async function detail(viewId: string): Promise<AlertDetail | undefined> {
     if (!await hasMockPermission()) return;
-    const alertId = submissionFor(viewId)?.alertId;
-    const candidate = alertId && displayCandidate(alertId);
+    const submission = submissionFor(viewId);
+    if (!submission) return;
+    const ending = runtime.endSelectionDetail(submission.alertId);
+    if (ending) return {
+      alertType: ending.receipt.alertType ?? 'AI', goal: ending.session.goalText, shown: true, action: 'END_SESSION',
+      acknowledged: ending.receipt.selectionAck === true, selectionDelivery: ending.receipt.selectionDelivery?.phase,
+      endStatus: ending.status,
+    };
+    const candidate = displayCandidate(submission.alertId);
     if (!candidate) return;
     const receipt = candidate.receipt;
     return {
@@ -387,14 +394,14 @@ export function installUserAnalysis(runtime: V2Runtime, ready: Promise<void>) {
         acknowledged: receipt.selectionAck === true } : {}),
     };
   }
-  async function command(request: AlertCommand) {
-    const receivedAt = Date.now();
+  async function command(request: AlertCommand, received: Stamp) {
     const acceptedEpoch = epoch;
     const receivedScope = scope();
     await ready;
-    const current = scope();
-    if (epoch !== acceptedEpoch || !current || receivedScope && receivedScope !== current) return;
     if (request.type === 'alert-view') return detail(request.viewId);
+    const current = scope();
+    if (!current && request.type === 'alert-open') return detail(request.viewId);
+    if (epoch !== acceptedEpoch || !current || receivedScope && receivedScope !== current) return;
     return actions(async () => {
       const { viewId, type } = request;
       const submission = submissionFor(viewId);
@@ -418,13 +425,18 @@ export function installUserAnalysis(runtime: V2Runtime, ready: Promise<void>) {
       const candidate = displayCandidate(alertId);
       if (!candidate) return;
       if (type === 'alert-shown') {
-        if (!candidate.receipt) await runtime.recordShown({ sessionId: candidate.session.sessionId, alertId }, new Date(receivedAt).toISOString(), allowed);
+        if (!candidate.receipt) await runtime.recordShown({ sessionId: candidate.session.sessionId, alertId }, new Date(received.wall).toISOString(), allowed);
         void platform(() => clearNotification(PREFIX + alertId)).catch(() => {});
       }
       if (type === 'alert-select') {
         if (!candidate.receipt || candidate.receipt.selection) return;
-        await runtime.selectAlert(alertId, { action: request.action,
-          selectedAt: new Date(receivedAt).toISOString() }, allowed);
+        if (request.action === 'END_SESSION') {
+          const stopped = runtime.stop(received, { alertId, allowed });
+          await stopped;
+          void clear(true);
+        } else {
+          await runtime.selectAlert(alertId, { action: request.action, selectedAt: new Date(received.wall).toISOString() }, allowed);
+        }
       }
       return detail(viewId);
     });

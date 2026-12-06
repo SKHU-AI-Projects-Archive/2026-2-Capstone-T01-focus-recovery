@@ -3,10 +3,11 @@ import { API_BASE_URL } from '../api/client';
 import { UUID4 } from './contract';
 import { validTime } from '../api/visit';
 import type { AlertMode } from './state';
+export const NOTIFICATION_ACTIONS = ['RETURN_TO_GOAL', 'CONTINUE_BROWSING', 'END_SESSION'] as const;
 export interface NotificationReceipt {
   alertId: string; shownAt: string; shownAck: boolean;
   alertType?: AlertMode;
-  selection?: { action: 'RETURN_TO_GOAL' | 'CONTINUE_BROWSING'; selectedAt: string };
+  selection?: { action: typeof NOTIFICATION_ACTIONS[number]; selectedAt: string };
   selectionAck?: boolean;
 }
 export function notificationPending(receipt: NotificationReceipt) {
@@ -15,7 +16,7 @@ export function notificationPending(receipt: NotificationReceipt) {
 export function validNotification(r: NotificationReceipt) {
   return !!r && typeof r.alertId === 'string' && UUID4.test(r.alertId) && validTime(r.shownAt) && typeof r.shownAck === 'boolean'
     && (r.alertType === undefined || ['AI', 'FIXED_INTERVAL'].includes(r.alertType))
-    && (!r.selection || ['RETURN_TO_GOAL', 'CONTINUE_BROWSING'].includes(r.selection.action) && validTime(r.selection.selectedAt)
+    && (!r.selection || NOTIFICATION_ACTIONS.includes(r.selection.action) && validTime(r.selection.selectedAt)
       && r.selection.selectedAt >= r.shownAt) && (r.selectionAck === undefined || r.selectionAck === true && !!r.selection);
 }
 const knownCodes = new Set([
@@ -101,7 +102,7 @@ export async function findNotificationHistory(sessionId: string, receipt: Notifi
       if (item.response === null || !receipt.selection) return { shown: true } as const;
       if (validSelectionAck(item.response, receipt)) return { shown: true, feedbackId: item.response.feedbackId } as const;
       if (item.response?.alertId !== receipt.alertId || typeof item.response.feedbackId !== 'string'
-        || !UUID4.test(item.response.feedbackId) || !['RETURN_TO_GOAL', 'CONTINUE_BROWSING'].includes(item.response.action) || !validTime(item.response.selectedAt)
+        || !UUID4.test(item.response.feedbackId) || !NOTIFICATION_ACTIONS.includes(item.response.action) || !validTime(item.response.selectedAt)
         || item.response.selectedAt < item.shownAt) throw ackMismatch();
       return { shown: true, conflict: 'RESPONSE_ALREADY_RECORDED' } as const;
     }

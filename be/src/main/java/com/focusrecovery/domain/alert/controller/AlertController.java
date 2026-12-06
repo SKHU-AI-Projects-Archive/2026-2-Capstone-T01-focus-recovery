@@ -198,7 +198,8 @@ public class AlertController {
 	@Operation(
 		summary = "알림 사용자 선택 저장",
 		description = """
-			실제 표시된 알림에 대한 사용자 선택(RETURN_TO_GOAL 또는 CONTINUE_BROWSING)을 alertId에 연결해 저장합니다.
+			실제 표시된 알림에 대한 사용자 선택(RETURN_TO_GOAL, CONTINUE_BROWSING, END_SESSION)을 alertId에 연결해 저장합니다.
+			END_SESSION은 종료를 선택한 기록입니다. 세션 종료 확인은 세션 종료 API에서 제공합니다.
 
 			- 알림당 최초 선택 1개만 유지합니다(DB UNIQUE). 최초 저장 201, 같은 action·selectedAt 재전송 200(기존 객체), 다른 선택은 409 RESPONSE_ALREADY_RECORDED입니다.
 			- 표시 확인이 아직 저장되지 않았으면 요청의 shownAt이 필요하며 shownAt과 선택을 한 트랜잭션으로 저장합니다(선택 저장이 실패하면 shownAt도 남지 않음).

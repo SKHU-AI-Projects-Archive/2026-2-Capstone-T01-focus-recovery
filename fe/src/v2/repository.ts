@@ -1,4 +1,4 @@
-import { NotificationStore } from './notification-store';
+import { initialDelivery, NotificationStore, type OutboxReceipt } from './notification-store';
 import { validWithdrawal } from './access';
 import { validRetraction } from './retractions';
 import { validNotification } from './notifications';
@@ -112,6 +112,7 @@ export function drained(s: V2State) {
   return s.candidates.every(c => c.closed) && s.posts.entries.every(e => e.phase === 'acked')
     && s.candidates.every(c => !c.post || s.behaviors.entries.some(e => e.visitId === c.id && e.phase === 'acked' && e.ack && coversBehavior(e.ack, c.behavior)));
 }
+type EndSelection = { alertId: string; selectedAt: string };
 function complete(tx: IDBTransaction) {
   return new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
@@ -164,12 +165,14 @@ export class V2Repository {
       || receipts.reduce((max, r) => Math.max(max, r.sequence), 0) !== s.compactedThrough) throw new StorageFailure('corrupt');
     return s;
   }
-  async save(next: V2State, expectedRevision: number, receipts: CompactReceipt[] = []): Promise<void> {
+  async save(next: V2State, expectedRevision: number, receipts: CompactReceipt[] = [],
+    endSelection?: EndSelection): Promise<OutboxReceipt | undefined> {
     validateV2(next, this.apiBaseUrl);
     const saved = structuredClone(next);
     saved.revision = expectedRevision + 1;
     const db = await this.open(), tx = db.transaction(['v2', 'v2-receipts'], 'readwrite', { durability: 'strict' });
     const done = complete(tx), store = tx.objectStore('v2'), r = store.get('current');
+    let savedSelection: OutboxReceipt | undefined;
     r.onsuccess = () => {
       const previous = r.result as V2State | undefined;
       if ((previous?.revision ?? 0) !== expectedRevision) { tx.abort(); return; }
@@ -194,6 +197,19 @@ export class V2Repository {
             : !receipts.some(receipt => receipt.visitId === old.visitId && receipt.sequence === old.sequence);
         }))) { tx.abort(); return; }
       try {
+        if (endSelection) {
+          // A Worker restart must recover both the choice and the collection stop, or neither.
+          const source = this.notifications?.source(saved);
+          if (!source || saved.lifecycle !== 'END_PENDING' || previous?.lifecycle !== 'ACTIVE'
+            || saved.end?.requestedAt !== endSelection.selectedAt) { tx.abort(); return; }
+          this.notifications!.writeInTransaction(store, source, endSelection.alertId, () => true, existing =>
+            existing && !existing.selection ? { ...existing,
+              selection: { action: 'END_SESSION', selectedAt: endSelection.selectedAt },
+              selectionDelivery: initialDelivery() } : undefined, entry => {
+            if (!entry) tx.abort();
+            else savedSelection = entry;
+          });
+        }
         if (newSession) store.add(previous, `session/${previous!.session!.sessionId}`);
         for (const receipt of receipts) tx.objectStore('v2-receipts').add(receipt, `${next.session!.sessionId}/${receipt.visitId}`);
         this.notifications?.protect(store, saved);
@@ -202,6 +218,7 @@ export class V2Repository {
     };
     await done;
     next.revision = saved.revision;
+    return savedSelection;
   }
   async compactedVisitIds(sessionId: string): Promise<string[]> {
     const db = await this.open(), tx = db.transaction('v2-receipts'), done = complete(tx);

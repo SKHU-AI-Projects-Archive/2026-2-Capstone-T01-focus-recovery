@@ -256,7 +256,7 @@ export async function startMock({ automaticAnalysis = false, onReceipt, alertMod
       const shownAt = body?.shownAt, selectedAt = body?.selectedAt;
       if (!millis(shownAt) || Object.keys(body).length !== (selecting ? 3 : 1)
         || selecting && (!millis(selectedAt) || selectedAt < shownAt || Date.parse(selectedAt) > now() + 5000
-          || !['RETURN_TO_GOAL', 'CONTINUE_BROWSING'].includes(body.action))) return fail(400);
+          || !['RETURN_TO_GOAL', 'CONTINUE_BROWSING', 'END_SESSION'].includes(body.action))) return fail(400);
       if (alert.shownAt && alert.shownAt !== shownAt) return fail(409, 'ALERT_SHOWN_AT_CONFLICT');
       if (!alert.shownAt && (Date.parse(shownAt) < Date.parse(alert.createdAt) - 5000 || Date.parse(shownAt) > now() + 5000
         || alert.invalidatedAt && shownAt >= alert.invalidatedAt || session.endedAt && shownAt > session.endedAt)) return fail(409, 'ALERT_NOT_DISPLAYABLE');
@@ -284,6 +284,7 @@ export async function startMock({ automaticAnalysis = false, onReceipt, alertMod
       if (!body || Object.keys(body).length) return fail(400);
       session.status = 'ENDED'; session.endedAt ??= new Date(now()).toISOString();
       if (faults.holdEnd) await faults.holdEnd();
+      if (faults.failEndResponse) return fail(503);
       if (faults.dropEnd) return req.socket.destroy();
       return send(200, session);
     }

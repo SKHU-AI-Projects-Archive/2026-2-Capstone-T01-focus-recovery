@@ -241,14 +241,17 @@ export class V2Runtime {
       this.quarantineNow('PRIVACY_RETRACTED', Date.now());
     }
   }
-  private mutate<T>(operation: () => T, receipts: CompactReceipt[] = []): Promise<T> {
+  private mutate<T>(operation: () => T, receipts: CompactReceipt[] = [],
+    endSelection?: { alertId: string; selectedAt: string }): Promise<T> {
     return this.enqueue(async () => {
       if (this.failed) throw new Error('V2_STORAGE_BLOCKED');
       try {
         const result = operation(); this.sync();
-        await this.repository.save(this.state, this.committed.revision, receipts);
+        const savedSelection = await this.repository.save(this.state, this.committed.revision, receipts,
+          result === false ? undefined : endSelection);
         if (this.committed.session?.sessionId !== this.state.session?.sessionId) this.receiptView.clear();
         this.committed = structuredClone(this.state);
+        if (savedSelection) this.updateReceiptView(savedSelection);
         return result;
       } catch (error) {
         this.failed = true; this.install(structuredClone(this.committed));
@@ -347,8 +350,9 @@ export class V2Runtime {
     });
     this.kick();
   }
-  async stop(stamp: Stamp) {
-    if (this.freeGoalSession && (this.userPrivacyPending || this.stopping && !this.committed.quarantine)) throw new Error('V2_STOP_BLOCKED');
+  async stop(stamp: Stamp, fromAlert?: { alertId: string; allowed: () => boolean }) {
+    if (this.freeGoalSession && (this.userPrivacyPending || this.stopping && !this.committed.quarantine)
+      || fromAlert && (!this.receiptStore || !this.collecting() || !fromAlert.allowed())) throw new Error('V2_STOP_BLOCKED');
     this.stopping = true; // Synchronous intent precedes queued writes and in-flight HTTP replies.
     if (this.committed.quarantine && this.committed.session && !this.committed.withdrawal) {
       if (this.committed.quarantineClose?.phase === 'acknowledged') return;
@@ -358,12 +362,14 @@ export class V2Runtime {
     }
     if (this.committed.lifecycle !== 'ACTIVE') return;
     const stopped = await this.mutate(() => {
-      if (this.freeGoalSession && (this.state.withdrawal || this.userPrivacyPending)) return false;
+      if (this.freeGoalSession && (this.state.withdrawal || this.userPrivacyPending)
+        || fromAlert && (!this.authorized() || this.held || this.state.quarantine)) return false;
       this.collector.finish(stamp); this.sync(true); this.ending.begin(this.state.session!, stamp.wall);
       this.state.lifecycle = 'END_PENDING';
       return true;
-    });
+    }, [], fromAlert && { alertId: fromAlert.alertId, selectedAt: new Date(stamp.wall).toISOString() });
     if (!stopped) { this.stopping = false; throw new Error('V2_STOP_BLOCKED'); }
+    if (fromAlert) this.wakeNotifications();
     this.kick();
   }
   private quarantineNow(reason: NonNullable<V2State['quarantine']>['reason'], wall: number) {
@@ -629,6 +635,16 @@ export class V2Runtime {
   }
   notificationDetail(alertId: string) { return this.receiptView.get(alertId); }
 
+  endSelectionDetail(alertId: string) {
+    const { lifecycle, session, end, quarantine, withdrawal } = this.committed;
+    const receipt = this.receiptView.get(alertId);
+    if (!session || !end || quarantine || withdrawal || this.held || this.failed || !this.authorized()
+      || !receipt || receipt.sessionId !== session.sessionId || receipt.selection?.action !== 'END_SESSION') return;
+    const status = lifecycle === 'ENDED' && end.phase === 'acked' ? 'confirmed'
+      : ['failed', 'retry-wait'].includes(end.phase) ? 'delayed' : 'pending';
+    return { receipt, session, status } as const;
+  }
+
   async notificationSummary() {
     const scope = this.receiptScope();
     const entries = scope ? await this.receiptStore!.list(scope).catch(() => {
@@ -704,6 +720,7 @@ export class V2Runtime {
     await this.flushNotifications();
   }
   async selectAlert(alertId: string, selection: NonNullable<NotificationReceipt['selection']>, allowed?: () => boolean) {
+    if (selection.action === 'END_SESSION') throw new Error('V2_ALERT_BLOCKED');
     if (!allowed) await this.verifyAccess();
     const sessionId = this.committed.session?.sessionId;
     if (this.receiptStore) return this.recordUserReceipt(alertId, sessionId, allowed ?? (() => true), undefined, selection);

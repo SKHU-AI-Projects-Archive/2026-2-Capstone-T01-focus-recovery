@@ -1,23 +1,25 @@
 import type { FixedAlertStatus, UserCommand, UserSnapshot } from './protocol';
-import { Button, Notice, StatusBadge } from './ui';
-
-export const timeFormat = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+import { Button, Icon, Notice, StatusBadge } from './ui';
 
 const analysis: Record<UserSnapshot['analysis'], string> = {
-  unconnected: '분석 미연결',
-  empty: '분석 결과 없음',
-  pending: '분석 대기',
+  unconnected: '확인 중',
+  empty: '탐색 기록 대기',
+  pending: '분석 중',
   delayed: '분석 지연',
   failed: '분석 실패',
-  invalidated: '분석 무효화',
+  invalidated: '분석 결과 확인 불가',
   unavailable: '분석 상태 확인 불가',
   completed: '분석 완료',
 };
-const decisions = { NORMAL: '정상 탐색', TRANSITION: '전환 탐색', DRIFT: '목표 확인 필요' };
+const decisions = {
+  NORMAL: ['positive', '✓', '정상 탐색'],
+  TRANSITION: ['attention', '△', '이탈 가능성 관찰'],
+  DRIFT: ['error', '!', '목표 이탈'],
+} as const;
 const fixedAlerts = {
   waiting: ['neutral', '예정 회차 대기'],
   checking: ['info', '알림 확인 중'],
-  confirmed: ['positive', '현재 회차 후보 확인 완료'],
+  confirmed: ['positive', '알림 준비됨'],
   delayed: ['attention', '알림 확인 지연'],
   disabled: ['error', '알림 사용 불가'],
   unavailable: ['error', '알림 사용 불가'],
@@ -40,30 +42,28 @@ function duration(startedAt: string, end: number) {
 export function SessionTimes({ startedAt, endedAt, active }: { startedAt: string; endedAt?: string; active?: boolean }) {
   // Use the existing snapshot renders to refresh the on-screen clock.
   const elapsed = active || endedAt ? duration(startedAt, endedAt ? Date.parse(endedAt) : Date.now()) : undefined;
-  return <dl className="session-times">
-    {elapsed && <div className="elapsed"><dt>세션 경과</dt><dd>{elapsed}</dd></div>}
-    <div><dt>시작</dt><dd><time dateTime={startedAt}>{timeFormat.format(Date.parse(startedAt))}</time></dd></div>
-    {endedAt && <div><dt>종료</dt><dd><time dateTime={endedAt}>{timeFormat.format(Date.parse(endedAt))}</time></dd></div>}
+  return elapsed && <dl className="session-times">
+    <div className="elapsed"><dt><Icon>◷</Icon>{endedAt ? '총 작업시간' : '작업 경과시간'}</dt><dd>{elapsed}</dd></div>
   </dl>;
 }
 
 export function ActiveSession({ session: s, showDetails, ready, busy, request }: {
   session: UserSnapshot; showDetails: boolean; ready: boolean; busy?: UserCommand['type']; request: Request;
 }) {
-  const attention = s.finalState === 'DRIFT' || s.finalState === 'TRANSITION' || ['delayed', 'failed', 'invalidated', 'unavailable'].includes(s.analysis);
+  const attention = ['delayed', 'failed', 'invalidated', 'unavailable'].includes(s.analysis);
+  const [tone, icon, label] = s.finalState ? decisions[s.finalState]
+    : [attention ? 'attention' : 'info', attention ? '!' : '◷', analysis[s.analysis]] as const;
   const fixedStatus = !s.collecting || s.reconnectRequired ? 'suspended' : s.fixedAlertStatus ?? 'unverified';
   const [fixedTone, fixedLabel] = fixedAlerts[fixedStatus];
   return <>
-    {showDetails && s.startedAt && <SessionTimes startedAt={s.startedAt} active={busy !== 'stop'} />}
+    {showDetails && s.startedAt && <SessionTimes startedAt={s.startedAt} active />}
     <dl className="facts">
-      <div><dt>탐색 수집</dt><dd><StatusBadge tone={s.collecting && showDetails ? 'positive' : 'neutral'}>
-        {s.collecting && showDetails ? '합성 페이지에서 가능' : '일시 중지'}
+      <div><dt>탐색 기록 수집</dt><dd><StatusBadge tone={s.collecting && showDetails ? 'positive' : 'neutral'}>
+        {s.collecting && showDetails ? '켜짐' : '일시 중지'}
       </StatusBadge></dd></div>
-      {showDetails && <div><dt>{s.alertMode === 'FIXED_INTERVAL' ? '알림 방식' : 'AI 분석'}</dt><dd>
+      {showDetails && <div><dt>{s.alertMode === 'FIXED_INTERVAL' ? '알림 방식' : '탐색 상태'}</dt><dd role={s.alertMode === 'FIXED_INTERVAL' ? undefined : 'status'}>
         {s.alertMode === 'FIXED_INTERVAL' ? <StatusBadge tone="info">고정 주기 알림</StatusBadge>
-          : <StatusBadge tone={s.finalState === 'NORMAL' ? 'positive' : attention ? 'attention' : 'neutral'}>
-            {s.finalState ? decisions[s.finalState] : analysis[s.analysis]}
-          </StatusBadge>}
+          : <StatusBadge tone={tone} icon={icon}>{label}</StatusBadge>}
       </dd></div>}
       {showDetails && s.alertMode === 'FIXED_INTERVAL' && <div><dt>알림 상태</dt><dd role="status">
         <StatusBadge tone={fixedTone}>{fixedLabel}</StatusBadge>
@@ -81,9 +81,9 @@ export function ActiveSession({ session: s, showDetails, ready, busy, request }:
       <Notice tone="attention">서버 확인을 받지 못한 탐색 기록이 있어요.</Notice>
       <Button disabled={!ready || !!busy} onClick={() => request({ type: 'retry' })}>미전송 기록 다시 보내기</Button>
     </>}
-    <Button pending={busy === 'stop'} disabled={!!busy || s.storageFailed || s.privacyPending || s.access === 'withdrawn'} onClick={() => {
+    <Button variant="danger" pending={busy === 'stop'} disabled={!!busy || s.storageFailed || s.privacyPending || s.access === 'withdrawn'} onClick={() => {
       if (s.sessionHandle) request({ type: 'stop', sessionHandle: s.sessionHandle });
-    }}>{busy === 'stop' ? '종료 요청 중…' : '작업 종료'}</Button>
+    }}>{busy !== 'stop' && <Icon>■</Icon>}{busy === 'stop' ? '종료 요청 중…' : '작업 종료'}</Button>
   </>;
 }
 

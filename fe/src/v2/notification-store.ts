@@ -159,31 +159,35 @@ export class NotificationStore {
   }
   async write(source: ReceiptSource, alertId: string, allowed: () => boolean,
     update: (entry: OutboxReceipt | undefined) => OutboxReceipt | undefined, block = false) {
+    return this.transaction<OutboxReceipt | undefined>('readwrite', (store, done) =>
+      this.writeInTransaction(store, source, alertId, allowed, update, done, block));
+  }
+
+  writeInTransaction(store: IDBObjectStore, source: ReceiptSource, alertId: string, allowed: () => boolean,
+    update: (entry: OutboxReceipt | undefined) => OutboxReceipt | undefined,
+    done: (entry: OutboxReceipt | undefined) => void, block = false) {
     const key = this.key(source, alertId);
-    const saved = await this.transaction<OutboxReceipt | undefined>('readwrite', (store, done) => {
-      const owner = store.get(this.ownerBlock(source));
-      const session = store.get(this.sessionBlock(source));
-      const existing = store.get(key);
-      existing.onsuccess = () => {
-        try {
-          if (!allowed() || owner.result === true || session.result === true) return done(undefined);
-          const old = existing.result as OutboxReceipt | undefined;
-          if (old) this.check(old, key);
-          const next = update(structuredClone(old));
-          if (!next) return done(undefined);
-          this.check(next, key);
-          if (old && (next.alertType !== old.alertType || next.shownAt !== old.shownAt || old.shownAck && !next.shownAck
-            || old.selection && canonical(next.selection) !== canonical(old.selection)
-            || old.selectionAck && !next.selectionAck || old.feedbackId && old.feedbackId !== next.feedbackId)) {
-            throw new StorageFailure('corrupt');
-          }
-          store.put(next, key);
-          if (block) store.put(true, this.sessionBlock(source));
-          done(next);
-        } catch { store.transaction.abort(); }
-      };
-    });
-    if (saved) this.cachedList = undefined;
-    return saved;
+    const owner = store.get(this.ownerBlock(source));
+    const session = store.get(this.sessionBlock(source));
+    const existing = store.get(key);
+    existing.onsuccess = () => {
+      try {
+        if (!allowed() || owner.result === true || session.result === true) return done(undefined);
+        const old = existing.result as OutboxReceipt | undefined;
+        if (old) this.check(old, key);
+        const next = update(structuredClone(old));
+        if (!next) return done(undefined);
+        this.check(next, key);
+        if (old && (next.alertType !== old.alertType || next.shownAt !== old.shownAt || old.shownAck && !next.shownAck
+          || old.selection && canonical(next.selection) !== canonical(old.selection)
+          || old.selectionAck && !next.selectionAck || old.feedbackId && old.feedbackId !== next.feedbackId)) {
+          throw new StorageFailure('corrupt');
+        }
+        store.put(next, key);
+        if (block) store.put(true, this.sessionBlock(source));
+        this.cachedList = undefined;
+        done(next);
+      } catch { store.transaction.abort(); }
+    };
   }
 }

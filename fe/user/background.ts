@@ -112,7 +112,7 @@ installV2Browser({
             reply({ error: 'blocked' });
             return false;
           }
-          void alerts.command(detail).then(value => reply({ detail: value }), () => reply({ error: 'blocked' }));
+          void alerts.command(detail, stamp()).then(value => reply({ detail: value }), () => reply({ error: 'blocked' }));
           return true;
         }
         if (!trustedPopup(sender, chrome.runtime.id, chrome.runtime.getURL(USER_POPUP)) || !command) {

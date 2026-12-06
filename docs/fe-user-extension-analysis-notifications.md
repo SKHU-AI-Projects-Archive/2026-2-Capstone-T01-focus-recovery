@@ -46,7 +46,8 @@ IndexedDB와 Chrome API 사이에 단일 원자적 트랜잭션이 없다. 인�
 
 1. Worker가 Chrome 클릭을 받으면 최신 상태와 호스트·알림 권한을 다시 확인한다. 현재 세션의 후보가 유효할 때 알림용 로컬 키로 확장 상세 탭을 연다. 상세 탭과 선택 명령은 동일 Extension ID, 정확한 상세 URL, 주 프레임과 활성 문서, 세션·후보를 검사한다. [Chrome 메시지 발신자](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
 2. 상세 화면은 최초 작업 목표와 목표 이탈 안내를 표시한다. 활성 탭에서 목표를 렌더링하고 표시를 확인한 뒤 `alert-shown`을 보낸다. 기존 `recordShown()`이 영수증을 저장하고 `PATCH /api/sessions/{sessionId}/alerts/{alertId}/shown`을 보낸다. 같은 상세 화면을 다시 열어도 최초 `shownAt`을 유지한다.
-3. `alert-select`는 `RETURN_TO_GOAL` 또는 `CONTINUE_BROWSING`만 받는다. 서버의 최신 결정, 접근 권한과 로컬 영수증을 다시 확인한다. `selectAlert()`가 선택을 저장한 뒤 `POST /api/sessions/{sessionId}/alerts/{alertId}/responses`를 보낸다. 첫 선택만 저장하며, 화면은 로컬 접수와 서버 ACK를 구분한다. 기존 탐색 탭의 주소나 접근 상태를 변경하지 않는다.
+3. `alert-select`는 `RETURN_TO_GOAL` 또는 `END_SESSION`을 받는다. 서버의 최신 결정, 접근 권한과 로컬 영수증을 다시 확인한다. 목표 복귀 의사는 기존 작업을 유지한다. 종료 선택은 수집을 중단하고 종료 체크포인트와 선택 영수증을 같은 IndexedDB 트랜잭션에 저장한다.
+4. 첫 선택만 저장하며 `POST /api/sessions/{sessionId}/alerts/{alertId}/responses`로 별도 확인한다. 종료는 방문·행동 기록을 모두 확인한 뒤 기존 세션 종료 API로 확인한다. 상세 탭에서 선택 저장과 세션 종료를 구분한다.
 
 | 시점 | 이번 검증에서 관측하는 값 |
 | --- | --- |
@@ -71,8 +72,8 @@ npm run mock:user
 1. 독립 Chrome 테스트 프로필을 열고 `chrome://extensions`의 개발자 모드에서 **압축해제된 확장 프로그램을 로드합니다**로 `fe/dist-user`를 선택한다.
 2. 도구 모음의 확장 팝업에서 [Issue #133의 합성 계정](fe-user-extension-implementation-issue133.md#빌드-설치-및-실행)으로 인증하고 합성 동의를 저장한다. 최초 목표를 입력하고 **작업 시작**을 누른다.
 3. 팝업을 닫고 [합성 문서 a](http://127.0.0.1:8911/__focus_synthetic__/a)부터 b, c, d 순으로 같은 활성 창과 탭에서 탐색한다. 각 페이지를 5초 이상 본다. CLI Mock은 새 유효 Visit 순서에 따라 PENDING → NORMAL → TRANSITION → DRIFT를 적용한다. NORMAL과 TRANSITION에서는 알림이 없다. 마지막 DRIFT에는 후보가 포함되고 다음 탐색 또는 1분 주기 Chrome 알람에서 확인한다. API는 `http://127.0.0.1:8912`에 바인딩한다.
-4. Chrome 알림을 클릭해 열린 확장 상세 탭에서 최초 목표를 확인한다. **목표로 돌아가기** 또는 **탐색 계속하기**를 선택한다. 상세 탭의 **서버에 기록했어요** 문구와 Mock 터미널의 `POST /responses 201 <action>`을 확인한다. 표시 요청이 먼저 도착하면 `PATCH /shown 200`도 출력된다. 터미널 출력은 메서드·상태 코드·선택 enum만 포함한다.
-5. 팝업을 다시 열고 **작업 종료**를 누른 뒤 종료 완료를 확인한다. Chrome 프로필과 Mock 서버 프로세스는 시연별로 격리한다.
+4. Chrome 알림을 클릭해 상세 탭에서 최초 목표를 확인하고 **목표로 돌아가기** 또는 **종료**를 선택한다. 상세 탭의 **서버에 선택 기록을 저장했어요** 문구와 Mock 터미널의 `POST /responses 201 <action>`을 확인한다. 표시 요청이 먼저 도착하면 `PATCH /shown 200`도 출력된다.
+5. 종료를 선택했다면 팝업의 **작업을 종료했어요**와 **서버 확인 완료**를 확인한다. 목표로 돌아가기를 선택했다면 작업을 이어가거나 팝업에서 **작업 종료**를 누를 수 있다. Chrome 프로필과 Mock 서버 프로세스는 시연별로 격리한다.
 
 자동 검증은 별도 Chrome 프로필에서 Mock을 시작한다. 응답 보류, 503과 접속 유실, 잘못된 세션·Window 응답, 표시·선택 ACK 유실을 주입할 수 있다.
 
