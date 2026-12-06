@@ -37,9 +37,11 @@ export class SessionEndDelivery {
     }
   }
   clear() { clearTimeout(this.timer); this.checkpoint = undefined; }
-  retry() {
+  retry(accessVerified = false) {
     const e = this.checkpoint;
-    if (e?.phase === 'failed' && e.retryable) { e.phase = e.request ? 'queued' : 'draining'; e.attempts = 0; delete e.nextRetryAt; }
+    if (e?.phase === 'failed' && (e.retryable || accessVerified && e.code === 'AUTHENTICATION_REQUIRED')) {
+      e.phase = e.request ? 'queued' : 'draining'; e.attempts = 0; delete e.nextRetryAt;
+    }
   }
   kick() {
     const e = this.checkpoint;
@@ -62,7 +64,16 @@ export class SessionEndDelivery {
         e.phase = 'sending'; e.attempts++;
         return e;
       });
-      if (!e || e !== this.checkpoint || !this.canSend()) return;
+      if (!e || e !== this.checkpoint) return;
+      if (!this.canSend()) {
+        await this.mutate(() => {
+          if (e !== this.checkpoint) return;
+          e.phase = 'queued';
+          e.attempts--;
+          delete e.nextRetryAt;
+        });
+        return;
+      }
       let response: WorkSessionResponse | undefined, failure: SessionEndError | undefined;
       try {
         // A SESSION_ENDED data rejection is evidence of a conflict, never a data ACK.
@@ -83,7 +94,9 @@ export class SessionEndDelivery {
         } else {
           failure ??= new SessionEndError('response', '서버 상태와 미확인 방문·행동 정보가 일치하지 않습니다. 원본을 보존하고 수동 확인이 필요합니다.', false, undefined,
             response?.status === 'ENDED' ? 'SERVER_ENDED_UNCONFIRMED' : 'SERVER_STATE_CONFLICT');
-          e.error = failure.message; e.code = failure.code; e.retryable = failure.retryable;
+          e.error = failure.message;
+          e.code = failure.status === 401 ? 'AUTHENTICATION_REQUIRED' : failure.code;
+          e.retryable = failure.retryable;
           e.phase = failure.retryable && e.attempts < MAX_DELIVERY_ATTEMPTS ? 'retry-wait' : 'failed';
           if (e.phase === 'retry-wait') e.nextRetryAt = Date.now() + 1000 * e.attempts;
           else {

@@ -464,7 +464,7 @@ export class V2Runtime {
       await this.mutate(() => { for (const e of this.state.retractions ?? []) e.nextAttemptAt = 0; });
       this.kick(); return;
     }
-    await this.mutate(() => { this.posts.retry(); this.behaviors.retry(); this.ending.retry(); });
+    await this.mutate(() => { this.posts.retry(); this.behaviors.retry(); this.ending.retry(this.authorized()); });
     this.kick();
   }
   async acknowledgeFailure(id: string) {

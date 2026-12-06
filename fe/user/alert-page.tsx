@@ -33,6 +33,8 @@ export function AlertPage({ viewId }: { viewId: string }) {
   const [loading, setLoading] = useState(true);
   const [selecting, setSelecting] = useState(false);
   const busy = useRef(false);
+  const selectionPending = useRef(false);
+  const refreshDetail = useRef<() => Promise<void>>(undefined);
 
   useEffect(() => {
     let live = true;
@@ -52,8 +54,9 @@ export function AlertPage({ viewId }: { viewId: string }) {
       busy.current = false;
       if (live) setLoading(false);
     });
+    refreshDetail.current = refresh;
     const timer = setInterval(() => void refresh(), 1000);
-    return () => { live = false; clearInterval(timer); };
+    return () => { live = false; refreshDetail.current = undefined; clearInterval(timer); };
   }, [viewId]);
 
   const awaitingShown = !!detail && !detail.shown;
@@ -86,15 +89,18 @@ export function AlertPage({ viewId }: { viewId: string }) {
   }, [viewId, awaitingShown]);
 
   async function select(action: AlertAction) {
-    if (busy.current || !detail?.shown || detail.action) return;
-    busy.current = true;
+    if (selectionPending.current || !detail?.shown || detail.action) return;
+    selectionPending.current = true;
     setSelecting(true);
     try {
-      const next = await message({ type: 'alert-select', viewId, action });
-      // A second detail tab may have won the selection race.
-      setDetail(next ?? await message({ type: 'alert-view', viewId }));
-    } catch { setDetail(undefined); }
-    finally { busy.current = false; setSelecting(false); }
+      await message({ type: 'alert-select', viewId, action });
+    } catch { /* The next view read reflects the current access and saved choice. */ }
+    finally {
+      // A selection reply may describe a view whose access was withdrawn while the request ran.
+      await refreshDetail.current?.();
+      selectionPending.current = false;
+      setSelecting(false);
+    }
   }
 
   const fixed = detail?.alertType === 'FIXED_INTERVAL';
@@ -133,7 +139,10 @@ export function AlertPage({ viewId }: { viewId: string }) {
         </div>}
       </> : <Notice tone={loading ? 'info' : 'neutral'}>
         <p>{loading ? '알림을 확인하고 있어요.' : '현재 확인할 수 있는 알림이 없어요.'}</p>
-        {!loading && <p>알림이 만료되었거나 접근을 확인할 수 없어요. 연결 상태와 작업 상태는 팝업에서 확인할 수 있어요.</p>}
+        {!loading && <>
+          <p>알림이 만료되었거나 접근을 확인할 수 없어요. 현재 작업을 종료하려면 작업 상태를 열어 주세요.</p>
+          <a className="field-note" href={chrome.runtime.getURL(USER_POPUP)}>작업 상태 보기</a>
+        </>}
       </Notice>}
     </section>
   </main>;

@@ -235,6 +235,26 @@ describe('user popup Worker interaction', () => {
 });
 
 describe('alert page presentation and timing', () => {
+  it('clears the goal when access is withdrawn during selection and ignores the stale reply', async () => {
+    const selection = hold<{ detail: AlertDetail }>();
+    const shown: AlertDetail = { ...mockDetail, shown: true };
+    let detail: AlertDetail | undefined = shown;
+    send.mockImplementation(async command => command.type === 'alert-select' ? selection.reply : { detail });
+    await render(<AlertPage viewId="test-view" />);
+    await click('종료');
+    expect(text()).toContain(goal);
+
+    detail = undefined;
+    await tick(1000);
+    expect(text()).toContain('현재 확인할 수 있는 알림이 없어요.');
+    expect(text()).not.toContain(goal);
+
+    await act(async () => selection.resolve({ detail: { ...shown, action: 'END_SESSION',
+      acknowledged: false, endStatus: 'pending' } }));
+    expect(text()).not.toContain(goal);
+    expect(text()).not.toContain('선택 기록');
+  });
+
   it.each(['AI', 'FIXED_INTERVAL'] as const)('renders %s with equivalent controls and no duplicate display or choice', async alertType => {
     const open = hold<{ detail: AlertDetail }>();
     const select = hold<{ detail: AlertDetail }>();

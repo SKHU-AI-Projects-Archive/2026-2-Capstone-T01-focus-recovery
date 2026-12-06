@@ -407,6 +407,24 @@ export function installUserAnalysis(runtime: V2Runtime, ready: Promise<void>) {
       const submission = submissionFor(viewId);
       if (scope() !== current || !submission) return;
       const { alertId } = submission;
+      if (request.type === 'alert-select' && request.action === 'END_SESSION') {
+        if (!await hasMockPermission()) return;
+        // Ending an active task uses the last verified reminder already shown in this session.
+        const allowed = () => {
+          if (scope() !== current) return false;
+          const local = runtime.snapshot();
+          const active = submissions(local)?.find(alert => alert.viewId === viewId);
+          const receipt = runtime.notificationDetail(alertId);
+          if (!active || !mayHaveReachedChrome(active) || !local.session
+            || receipt?.sessionId !== local.session.sessionId || receipt.selection) return false;
+          return 'slot' in active
+            ? local.userFixedAlerts?.slot === active.slot && fixedSlot(local.session.startedAt) === active.slot
+            : matchesDecision(active, local.userAnalysis?.cursor.current ?? null);
+        };
+        await runtime.stop(received, { alertId, allowed });
+        void clear(true);
+        return detail(viewId);
+      }
       let verified: (() => boolean) | undefined;
       if ('slot' in submission) {
         if (!mayHaveReachedChrome(submission)) return;
@@ -430,13 +448,7 @@ export function installUserAnalysis(runtime: V2Runtime, ready: Promise<void>) {
       }
       if (type === 'alert-select') {
         if (!candidate.receipt || candidate.receipt.selection) return;
-        if (request.action === 'END_SESSION') {
-          const stopped = runtime.stop(received, { alertId, allowed });
-          await stopped;
-          void clear(true);
-        } else {
-          await runtime.selectAlert(alertId, { action: request.action, selectedAt: new Date(received.wall).toISOString() }, allowed);
-        }
+        await runtime.selectAlert(alertId, { action: request.action, selectedAt: new Date(received.wall).toISOString() }, allowed);
       }
       return detail(viewId);
     });

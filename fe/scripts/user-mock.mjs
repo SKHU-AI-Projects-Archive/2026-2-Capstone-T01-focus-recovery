@@ -282,6 +282,7 @@ export async function startMock({ automaticAnalysis = false, onReceipt, alertMod
     }
     if (method === 'POST' && suffix === '/end') {
       if (!body || Object.keys(body).length) return fail(400);
+      if (faults.rejectEndAuthentication) return fail(401);
       session.status = 'ENDED'; session.endedAt ??= new Date(now()).toISOString();
       if (faults.holdEnd) await faults.holdEnd();
       if (faults.failEndResponse) return fail(503);

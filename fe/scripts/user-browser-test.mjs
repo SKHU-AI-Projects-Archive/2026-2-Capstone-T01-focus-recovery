@@ -204,10 +204,12 @@ async function instrumentExtension(source, instrumented) {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function(record, key) {
       const request = put.call(this, record, key);
-      if (bridge.pause === 'presented-write' && this.name === 'v2' && key === 'current'
-        && record.userAnalysis?.submissions.some(a => a.alertId === bridge.target && a.phase === 'presented')) {
+      const pause = bridge.pause;
+      if (this.name === 'v2' && key === 'current' && (pause === 'end-checkpoint' && record.end?.phase === 'sending'
+        || pause === 'presented-write' && record.userAnalysis?.submissions.some(a => a.alertId === bridge.target && a.phase === 'presented'))) {
         bridge.paused = true;
-        const waitForStop = () => { this.get('current').onsuccess = waitForStop; };
+        bridge.release = () => { bridge.pause = undefined; };
+        const waitForStop = () => { if (bridge.pause === pause) this.get('current').onsuccess = waitForStop; };
         waitForStop();
       }
       return request;
@@ -2130,6 +2132,124 @@ async function verifyIssue159() {
   console.log('PASS #159: actual UI, both choices, END response recovery, no collection/alerts after END and new session');
 }
 
+async function verifyEndRecovery() {
+  const endButton = detail => detail.getByRole('button', { name: '종료', exact: true });
+  const endPosts = record => mock.requests.filter(request =>
+    request.method === 'POST' && request.url === `/api/sessions/${record.session.sessionId}/end`);
+  async function reminder(profile) {
+    await launchNotificationTest(profile);
+    await start('자전거 대여 기록 분석을 위한 공공데이터 조사');
+    const record = lastSession();
+    return { record, ...await openAlert(record, 1) };
+  }
+
+  {
+    const { record, detail: stale } = await reminder('analysis-offline-during-end');
+    await endButton(stale).waitFor();
+    setAnalysis(record, { windowIndex: 2, state: 'NORMAL' });
+    await waitFor(async () => { await alarm(); return (await state()).finalState === 'NORMAL'; }, 'new decision replaces the shown alert');
+    const staleViewId = new URL(stale.url()).searchParams.get('alert');
+    const rejected = await sendFrom(stale, { type: 'alert-select', viewId: staleViewId, action: 'END_SESSION' });
+    assert.equal(rejected.detail, undefined);
+    assert.equal((await state()).collecting, true);
+    assert.equal(endPosts(record).length, 0);
+    await stale.close();
+    const { alert, detail } = await openAlert(record, 3);
+    await endButton(detail).waitFor();
+    mock.faults.offlineAnalysis = true;
+    await endButton(detail).click();
+    await heading('작업을 종료했어요');
+    await detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+    assert.equal(alert.selection.action, 'END_SESSION');
+    assert.equal((await state()).collecting, false);
+    assert.equal(endPosts(record).length, 1);
+    const tab = await context.newPage();
+    await tab.goto(fixture('d'));
+    await tab.bringToFront();
+    await new Promise(resolve => setTimeout(resolve, 5600));
+    assert.equal(record.visits.size, 0);
+    assert.equal(writes().length, 0);
+    console.log('PASS END recovery: analysis 503 does not prevent stopping or allow new visits');
+  }
+
+  {
+    const { record, alert, detail } = await reminder('authentication-expired-during-end');
+    mock.faults.rejectEndAuthentication = true;
+    await endButton(detail).click();
+    await heading('Focus Recovery 시작하기');
+    await waitFor(async () => (await disk()).end?.code === 'AUTHENTICATION_REQUIRED', 'persistent 401');
+    assert.equal(record.session.status, 'ACTIVE');
+    assert.equal((await state()).collecting, false);
+    assert.equal(endPosts(record).length, 1);
+    delete mock.faults.rejectEndAuthentication;
+    await login(ALICE, '작업을 종료했어요');
+    const receipt = await receiptFor(alert);
+    if (!receipt.selectionAck && receipt.selectionDelivery.nextRetryAt) {
+      await setWorkerTime(receipt.selectionDelivery.nextRetryAt + 1);
+    }
+    await waitFor(async () => { await alarm(); return (await receiptFor(alert))?.selectionAck; }, 'choice restored after reauthentication');
+    await detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+    assert.equal(alert.selection.action, 'END_SESSION');
+    assert.deepEqual(endPosts(record).map(request => request.body), [{}, {}]);
+    console.log('PASS END recovery: reauthentication resumes the original request after HTTP 401');
+  }
+
+  {
+    const { record, detail } = await reminder('logout-at-end-checkpoint');
+    const boot = await worker.evaluate(() => globalThis.notificationTest.boot);
+    await testHook('pause', 'end-checkpoint');
+    try {
+      await endButton(detail).click();
+      await waitFor(() => worker.evaluate(() => globalThis.notificationTest.paused), 'END checkpoint paused');
+      await command({ type: 'logout' });
+    } finally {
+      await worker.evaluate(() => globalThis.notificationTest.release?.());
+    }
+    await waitFor(async () => (await disk()).end?.phase === 'queued', 'unsent END queued after logout');
+    assert.equal((await disk()).end.attempts, 0);
+    assert.equal(endPosts(record).length, 0);
+    await login(ALICE, '작업을 종료했어요');
+    assert.equal(await worker.evaluate(() => globalThis.notificationTest.boot), boot);
+    assert.equal(endPosts(record).length, 1);
+    console.log('PASS END recovery: logout at the sending checkpoint requeues END without restarting the Worker');
+  }
+
+  {
+    const { record, detail: original } = await reminder('withdraw-while-end-replies-pending');
+    const detail = await context.newPage();
+    await detail.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message, ...args) => {
+        const response = send(message, ...args);
+        if (message?.type !== 'alert-select') return response;
+        return response.then(reply => new Promise(resolve => {
+          globalThis.releaseSelectionReply = () => resolve(reply);
+        }));
+      };
+    });
+    await detail.goto(original.url());
+    await detail.bringToFront();
+    await original.close();
+    const endReply = holdResponse('holdEnd');
+    try {
+      await endButton(detail).click();
+      await endReply.received();
+      await detail.waitForFunction(() => !!globalThis.releaseSelectionReply);
+      assert.equal(await detail.getByText(record.session.goalText, { exact: true }).isVisible(), true);
+      assert.equal((await command({ type: 'withdraw' })).snapshot.access, 'withdrawn');
+      await detail.getByText('현재 확인할 수 있는 알림이 없어요.').waitFor({ timeout: 4000 });
+      await detail.evaluate(() => globalThis.releaseSelectionReply());
+      endReply.release();
+      await waitFor(async () => (await disk()).end?.phase === 'retry-wait', 'old END reply discarded');
+      assert.equal(await detail.getByText(record.session.goalText, { exact: true }).count(), 0);
+      assert.equal((await disk()).withdrawal.phase, 'acknowledged');
+      assert.equal((await state()).collecting, false);
+      assert.equal(endPosts(record).length, 1);
+    } finally { endReply.release(); }
+    console.log('PASS END recovery: withdrawal hides the goal and fences late choice and END replies');
+  }
+}
+
 async function verifyUiPresentation() {
   await launch('ui', extension, process.env.HEADED ? null : viewport);
   await openPopup();
@@ -2244,6 +2364,7 @@ async function verifyUiPresentation() {
 
 try {
   if (process.argv.includes('--issue-159')) await verifyIssue159();
+  else if (process.argv.includes('--end-recovery')) await verifyEndRecovery();
   else if (process.argv.includes('--evaluation')) await verifyComparison();
   else if (process.argv.includes('--fixed-ui')) await verifyFixedUi(resolve(process.env.USER_FIXED_EXTENSION));
   else if (process.argv.includes('--fixed-validity')) await verifyFixedValidity(resolve(process.env.USER_FIXED_EXTENSION));
