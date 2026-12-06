@@ -82,6 +82,8 @@ describe('user message and build boundaries', () => {
     const viewId = crypto.randomUUID();
     const select = { type: 'alert-select', viewId, action: 'RETURN_TO_GOAL' };
     expect(parseAlertCommand(select)).toEqual(select);
+    expect(parseAlertCommand({ ...select, action: 'END_SESSION' })).toEqual({ ...select, action: 'END_SESSION' });
+    expect(parseAlertCommand({ ...select, action: 'CONTINUE_BROWSING' })).toBeUndefined();
     expect(parseAlertCommand({ ...select, action: 'STOP' })).toBeUndefined();
     expect(parseAlertCommand({ ...select, selectedAt: session.startedAt })).toBeUndefined();
     expect(parseAlertCommand({ ...select, viewId: 'other' })).toBeUndefined();
@@ -98,6 +100,100 @@ describe('user message and build boundaries', () => {
 });
 
 describe('user Runtime lifecycle and recovery', () => {
+  it('commits the end request and choice together, closes collection immediately and recovers after restart', async () => {
+    const { repo, runtime, transport } = setup();
+    await runtime.initialize();
+    await runtime.start(session.goalText);
+    const alertId = crypto.randomUUID();
+    await runtime.recordShown({ alertId, sessionId: session.sessionId }, session.startedAt, () => true);
+    vi.mocked(transport.end).mockImplementationOnce(() => new Promise(() => {}));
+    const stamp = { epoch: 'browser', mono: 1000, wall: Date.parse('2026-11-10T00:02:00.000Z') };
+    const stopping = runtime.stop(stamp, { alertId, allowed: () => true });
+    expect(runtime.collecting()).toBe(false);
+    expect(runtime.alertScope()).toBeUndefined();
+    await expect(runtime.stop(stamp)).rejects.toThrow('V2_STOP_BLOCKED');
+    await stopping;
+    const saved = await repo.load();
+    expect(saved.lifecycle).toBe('END_PENDING');
+    const store = repo.enableNotificationOutbox();
+    expect(await store.list(store.source(saved)!)).toMatchObject([
+      { selection: { action: 'END_SESSION', selectedAt: saved.end!.requestedAt } },
+    ]);
+    const restarted = new V2Runtime(repo, { ...transport, query: async () => ended }, false, true);
+    await restarted.initialize();
+    await until(() => restarted.snapshot().lifecycle === 'ENDED');
+    expect(restarted.endSelectionDetail(alertId)?.status).toBe('confirmed');
+    const resumePrivacy = restarted.beginUserPrivacyChange();
+    expect(restarted.endSelectionDetail(alertId)).toBeUndefined();
+    resumePrivacy();
+  });
+
+  it('aborts the end checkpoint when the selection cannot be written', async () => {
+    const { repo, runtime, transport } = setup();
+    await runtime.initialize();
+    await runtime.start(session.goalText);
+    const stamp = { epoch: 'browser', mono: 1000, wall: Date.parse(session.startedAt) };
+    await expect(runtime.stop(stamp, { alertId: crypto.randomUUID(), allowed: () => true })).rejects.toThrow();
+    expect((await repo.load()).lifecycle).toBe('ACTIVE');
+    expect(transport.end).not.toHaveBeenCalled();
+    expect(runtime.collecting()).toBe(false);
+    expect(runtime.snapshot().storageFailed).toBe(true);
+  });
+
+  it('retries an alert end after a persisted 401 only when access is restored', async () => {
+    const { repo, runtime, transport } = setup();
+    await runtime.initialize();
+    await runtime.start(session.goalText);
+    const alertId = crypto.randomUUID();
+    await runtime.recordShown({ alertId, sessionId: session.sessionId }, session.startedAt, () => true);
+    vi.mocked(transport.end).mockRejectedValueOnce(new SessionEndError('http', 'expired', false, 401));
+    await runtime.stop(time(3000), { alertId, allowed: () => true });
+    await until(() => runtime.snapshot().end?.phase === 'failed');
+    expect((await repo.load()).end).toMatchObject({ phase: 'failed', code: 'AUTHENTICATION_REQUIRED', request: {} });
+    expect(runtime.accessSnapshot().authenticated).toBe(false);
+
+    vi.mocked(transport.access).mockRejectedValue(new AccessError('authentication'));
+    const restarted = new V2Runtime(repo, transport, false, true);
+    await restarted.initialize();
+    await expect(restarted.retry()).rejects.toMatchObject({ kind: 'authentication' });
+    expect(transport.end).toHaveBeenCalledTimes(1);
+
+    vi.mocked(transport.access).mockResolvedValue(syntheticAccess);
+    await restarted.retry();
+    await until(() => restarted.snapshot().lifecycle === 'ENDED');
+    expect(transport.end).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(transport.end).mock.calls[1]).toEqual(vi.mocked(transport.end).mock.calls[0]);
+  });
+
+  it('queues an alert end without charging an attempt when access pauses before sending', async () => {
+    const { repo, runtime, transport } = setup();
+    await runtime.initialize();
+    await runtime.start(session.goalText);
+    const alertId = crypto.randomUUID();
+    await runtime.recordShown({ alertId, sessionId: session.sessionId }, session.startedAt, () => true);
+    let entered = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const save = repo.save.bind(repo);
+    vi.spyOn(repo, 'save').mockImplementation(async (...args) => {
+      if (!entered && args[0].end?.phase === 'sending') { entered = true; await held; }
+      return save(...args);
+    });
+
+    await runtime.stop(time(3200), { alertId, allowed: () => true });
+    await until(() => entered);
+    const resumePrivacy = runtime.beginUserPrivacyChange();
+    release();
+    await until(() => runtime.snapshot().end?.phase === 'queued');
+    expect((await repo.load()).end).toMatchObject({ attempts: 0, request: {} });
+    expect(transport.end).not.toHaveBeenCalled();
+
+    resumePrivacy();
+    await runtime.retry();
+    await until(() => runtime.snapshot().lifecycle === 'ENDED');
+    expect(transport.end).toHaveBeenCalledExactlyOnceWith(session, {});
+  });
+
   it('restores legacy and interrupted handoffs as uncertain while preserving an unstarted reservation', async () => {
     const { runtime, repo, transport } = setup();
     await runtime.initialize();

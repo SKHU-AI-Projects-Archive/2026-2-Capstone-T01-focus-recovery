@@ -1,7 +1,10 @@
 import { useRef } from 'react';
+import { FIXTURE_ORIGIN } from '../synthetic/catalog';
 import type { UserCommand, UserSnapshot } from './protocol';
-import { timeFormat } from './session-panels';
-import { Button } from './ui';
+import { ReceiptStatus } from './session-panels';
+import { Button, connectionLabels, Icon } from './ui';
+
+const timeFormat = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function Settings({ snapshot: s, busy, privacyBusy, request }: {
   snapshot: UserSnapshot; busy?: UserCommand['type']; privacyBusy: boolean; request: (command: UserCommand) => void;
@@ -10,13 +13,12 @@ export function Settings({ snapshot: s, busy, privacyBusy, request }: {
   const canWithdraw = s.access === 'ready' && !privacyBusy;
 
   return <details className="settings">
-    <summary>연결 및 동의 설정</summary>
+    <summary><Icon>⚙</Icon><span>설정 및 개인정보 관리</span></summary>
     <div className="settings-content flow">
       <dl className="facts">
-        <div><dt>합성 계정</dt><dd>{s.access === 'auth' || s.access === 'account' ? '재인증 필요' : '인증됨'}</dd></div>
-        <div><dt>마지막 서버 검증</dt><dd>{s.serverCheckedAt
-          ? <time dateTime={new Date(s.serverCheckedAt).toISOString()}>{timeFormat.format(s.serverCheckedAt)}</time> : '확인 전'}</dd></div>
-        <div><dt>합성 사이트 액세스</dt><dd>{s.permission ? '허용됨' : '권한 확인 필요'}</dd></div>
+        <div><dt>인증</dt><dd>{s.access === 'auth' || s.access === 'account' ? '인증 필요' : '인증됨'}</dd></div>
+        <div><dt>연결 상태</dt><dd>{connectionLabels[s.connection]}</dd></div>
+        <div><dt>사이트 접근</dt><dd>{s.permission ? '허용됨' : '권한 확인 필요'}</dd></div>
       </dl>
       <p className="field-note">사이트 접근은 Chrome 확장 프로그램 설정에서, 알림 표시는 Chrome과 운영체제의 알림 설정에서 확인할 수 있어요.</p>
       <Button disabled={!!busy} pending={busy === 'access'} onClick={() => request({ type: 'access' })}>접근 상태 확인</Button>
@@ -27,9 +29,20 @@ export function Settings({ snapshot: s, busy, privacyBusy, request }: {
         </Button>
         {(s.access === 'ready' || busy === 'withdraw') && <Button variant="danger" disabled={!canWithdraw}
           pending={busy === 'withdraw'} onClick={() => confirm.current?.showModal()}>
-          {busy === 'withdraw' ? '동의 철회 중…' : '합성 동의 철회'}
+          {busy === 'withdraw' ? '동의 철회 중…' : '데이터 수집 동의 철회'}
         </Button>}
       </div>}
+      {!privacyBusy && <ReceiptStatus snapshot={s} disabled={!s.permission || !!busy}
+        retry={() => request({ type: 'retry-receipts' })} />}
+      <details className="diagnostics">
+        <summary>테스트 도구</summary>
+        <div className="flow">
+          <a href={`${FIXTURE_ORIGIN}/__focus_synthetic__/a`} target="_blank" rel="noreferrer">예제 페이지 열기 <span aria-hidden="true">↗</span></a>
+          <p className="field-note">최근 연결 확인 {s.serverCheckedAt
+            ? <time dateTime={new Date(s.serverCheckedAt).toISOString()}>{timeFormat.format(s.serverCheckedAt)}</time>
+            : '기록 없음'}</p>
+        </div>
+      </details>
     </div>
     <dialog ref={confirm} aria-labelledby="withdraw-title" aria-describedby="withdraw-description">
       <div className="flow">

@@ -68,8 +68,8 @@ async function screen(name, view = popup) {
   assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'extension horizontal overflow');
   if (evidence) await view.locator('main').screenshot({ path: join(evidence, name + '.png') });
 }
-async function login(token = ALICE, expectHeading = '합성 수집 동의') {
-  await popup.getByLabel('합성 테스트 자격정보').fill(token);
+async function login(token = ALICE, expectHeading = '탐색 기록 수집 동의') {
+  await popup.getByLabel(/^(인증 정보|합성 테스트 자격정보)$/).fill(token);
   await button('인증하기').click();
   await heading(expectHeading);
 }
@@ -132,13 +132,14 @@ const outbox = () => popup.evaluate(async name => {
 const receiptFor = async alert => (await outbox()).find(r => r.alertId === alert.alertId);
 const setWorkerTime = when => worker.evaluate(time => { globalThis.notificationTest.time = time; }, when);
 const receiptRequests = (alert, kind) => mock.requests.filter(r => r.url.endsWith(`/alerts/${alert.alertId}/${kind}`));
-async function end() {
+async function end(legacy = false) {
   await button('작업 종료').click();
-  await heading('작업 종료 완료');
+  await heading(legacy ? '작업 종료 완료' : '작업을 종료했어요');
 }
 async function start(goal) {
-  if (await button('새 작업 준비').isVisible()) await button('새 작업 준비').click();
-  await popup.getByLabel('최초 작업 목표').fill(goal);
+  const newTask = popup.getByRole('button', { name: /^(새 작업 시작|새 작업 준비)$/ });
+  if (await newTask.isVisible()) await newTask.click();
+  await popup.getByLabel(/^(작업 목표|최초 작업 목표)$/).fill(goal);
   await button('작업 시작').click();
   await heading('작업 진행 중');
   return mock.sessions.size;
@@ -203,10 +204,12 @@ async function instrumentExtension(source, instrumented) {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function(record, key) {
       const request = put.call(this, record, key);
-      if (bridge.pause === 'presented-write' && this.name === 'v2' && key === 'current'
-        && record.userAnalysis?.submissions.some(a => a.alertId === bridge.target && a.phase === 'presented')) {
+      const pause = bridge.pause;
+      if (this.name === 'v2' && key === 'current' && (pause === 'end-checkpoint' && record.end?.phase === 'sending'
+        || pause === 'presented-write' && record.userAnalysis?.submissions.some(a => a.alertId === bridge.target && a.phase === 'presented'))) {
         bridge.paused = true;
-        const waitForStop = () => { this.get('current').onsuccess = waitForStop; };
+        bridge.release = () => { bridge.pause = undefined; };
+        const waitForStop = () => { if (bridge.pause === pause) this.get('current').onsuccess = waitForStop; };
         waitForStop();
       }
       return request;
@@ -227,7 +230,7 @@ async function instrumentExtension(source, instrumented) {
     }
   ` + await readFile(background, 'utf8'));
 }
-async function launchNotificationTest(profile, source = extension, alertMode = 'AI') {
+async function launchNotificationTest(profile, source = extension, alertMode = 'AI', legacy = false) {
   await context?.close(); context = undefined;
   await mock.close();
   mock = await startMock({ alertMode });
@@ -236,9 +239,9 @@ async function launchNotificationTest(profile, source = extension, alertMode = '
   id = undefined;
   await launch(profile, instrumented);
   await openPopup();
-  await login();
+  await login(ALICE, legacy ? '합성 수집 동의' : undefined);
   await popup.getByRole('checkbox').check();
-  await button('합성 동의 저장').click();
+  await button(legacy ? '합성 동의 저장' : '동의하고 계속하기').click();
 }
 
 async function verifySubmissionRecovery() {
@@ -374,6 +377,7 @@ async function verifySubmissionRecovery() {
   const opened = context.waitForEvent('page');
   await worker.evaluate(id => globalThis.notificationTest.click(id), nativeId(concurrent));
   const detail = await opened;
+  await detail.bringToFront();
   await detail.getByText(record.session.goalText, { exact: true }).waitFor();
   await waitFor(() => concurrent.shownAt, 'first detail shown receipt');
   const otherDetail = await context.newPage();
@@ -382,7 +386,7 @@ async function verifySubmissionRecovery() {
   const viewId = new URL(detail.url()).searchParams.get('alert');
   await Promise.all([
     sendFrom(detail, { type: 'alert-select', viewId, action: 'RETURN_TO_GOAL' }),
-    sendFrom(otherDetail, { type: 'alert-select', viewId, action: 'CONTINUE_BROWSING' }),
+    sendFrom(otherDetail, { type: 'alert-select', viewId, action: 'RETURN_TO_GOAL' }),
   ]);
   await waitFor(() => concurrent.selection, 'one selection from two views');
   await waitFor(async () => (await receiptFor(concurrent))?.selectionAck, 'selection ACK');
@@ -477,9 +481,9 @@ async function verifyAnalysisAndAlerts() {
   };
   await refresh('empty');
   for (const [state, analysis, windowIndex, label] of [
-    ['NORMAL', 'completed', 1, '정상 탐색'], ['TRANSITION', 'completed', 2, '전환 탐색'],
-    ['PENDING', 'pending', 3, '분석 대기'], ['FAILED', 'failed', 3, '분석 실패'],
-    ['INVALIDATED', 'invalidated', 3, '분석 무효화'], ['DRIFT', 'completed', 4, '목표 확인 필요'],
+    ['NORMAL', 'completed', 1, '정상 탐색'], ['TRANSITION', 'completed', 2, '이탈 가능성 관찰'],
+    ['PENDING', 'pending', 3, '분석 중'], ['FAILED', 'failed', 3, '분석 실패'],
+    ['INVALIDATED', 'invalidated', 3, '분석 결과 확인 불가'], ['DRIFT', 'completed', 4, '목표 이탈'],
   ]) {
     setAnalysis(first, { windowIndex, state });
     await refresh(analysis, analysis === 'completed' ? state : undefined);
@@ -559,6 +563,7 @@ async function verifyAnalysisAndAlerts() {
   const open = context.waitForEvent('page');
   await worker.evaluate(value => globalThis.notificationTest.click(value), notificationId);
   const detail = await open;
+  await detail.bringToFront();
   await detail.getByText(first.session.goalText, { exact: true }).waitFor();
   await waitFor(() => candidate.shownAt, 'visible detail records shownAt');
   assert.equal(page.url(), 'https://alerts-outside.invalid/page');
@@ -569,7 +574,7 @@ async function verifyAnalysisAndAlerts() {
   await waitFor(() => candidate.selection, 'first response committed mock-side');
   assert.equal(candidate.selection.action, 'RETURN_TO_GOAL');
   const viewId = new URL(detail.url()).searchParams.get('alert');
-  const selection = { type: 'alert-select', viewId, action: 'CONTINUE_BROWSING' };
+  const selection = { type: 'alert-select', viewId, action: 'END_SESSION' };
   const duplicate = await sendFrom(detail, selection);
   assert.equal(duplicate.detail, undefined);
   const writes = mock.requests.filter(r => r.url.endsWith(candidate.alertId + '/responses'));
@@ -615,10 +620,11 @@ async function verifyAnalysisAndAlerts() {
     mock.faults.dropShown = 'always';
     await worker.evaluate(alertId => globalThis.notificationTest.click('focus-drift:' + alertId), other.alertId);
     const secondDetail = await click;
+    await secondDetail.bringToFront();
     await secondDetail.getByText(second.session.goalText, { exact: true }).waitFor();
-    await secondDetail.getByRole('button', { name: '탐색 계속하기' }).click();
-    await secondDetail.getByText(/서버에 기록했어요/).waitFor();
-    assert.equal(other.selection.action, 'CONTINUE_BROWSING');
+    await secondDetail.getByRole('button', { name: '목표로 돌아가기' }).click();
+    await secondDetail.getByText(/서버에 선택 기록을 저장했어요/).waitFor();
+    assert.equal(other.selection.action, 'RETURN_TO_GOAL');
     const receipt = await receiptFor(other);
     assert.equal(receipt.sessionId, second.session.sessionId);
     assert.equal(receipt.shownAt, other.shownAt);
@@ -669,14 +675,14 @@ async function verifyAnalysisAndAlerts() {
   await detail.close();
   console.log('PASS K: Chrome background submission, latest result, restart dedup, both choices, ACK loss and cross-session receipt isolation');
 }
-async function recoverWorker() {
+async function recoverWorker(restored = snapshot => snapshot?.collecting) {
   const boot = await worker.evaluate(() => globalThis.notificationTest.boot);
   await restartWorker();
   await waitFor(async () => {
-    if (!(await state().catch(() => null))?.collecting) return false;
+    if (!restored(await state().catch(() => null))) return false;
     worker = context.serviceWorkers().find(candidate => new URL(candidate.url()).hostname === id) ?? worker;
     return await worker.evaluate(() => globalThis.notificationTest.boot).catch(() => boot) !== boot;
-  }, 'restarted Worker restored the active session');
+  }, 'restarted Worker restored the session state');
 }
 
 async function alarm() {
@@ -692,6 +698,7 @@ async function openAlert(record, index) {
   const opened = context.waitForEvent('page');
   await worker.evaluate(id => globalThis.notificationTest.click('focus-drift:' + id), alert.alertId);
   const detail = await opened;
+  await detail.bringToFront();
   await detail.getByText(record.session.goalText, { exact: true }).waitFor();
   return { alert, detail };
 }
@@ -705,6 +712,7 @@ async function openComparedDetail(mode, record, alert) {
   const opened = context.waitForEvent('page');
   await worker.evaluate(id => globalThis.notificationTest.click(id), nativeId(alert));
   const detail = await opened;
+  await detail.bringToFront();
   await detail.getByRole('heading', { name: mode === 'FIXED_INTERVAL' ? '고정 주기 알림' : '목표 이탈 알림' }).waitFor();
   await detail.getByText(record.session.goalText, { exact: true }).waitFor();
   return detail;
@@ -721,7 +729,7 @@ async function verifyNormalEvaluation(mode, source) {
   await start(guideGoal);
   const record = lastSession();
   if (evidence) await screen('active-' + mode);
-  for (const [slot, action] of [[1, '목표로 돌아가기'], [2, '탐색 계속하기']]) {
+  for (const [slot, action] of [[1, '목표로 돌아가기'], [2, '종료']]) {
     await popup.close();
     await clock(slot * FIXED_INTERVAL_MS);
     let candidate = mode === 'AI' ? setAnalysis(record, { windowIndex: slot, state: 'DRIFT', candidate: true }) : undefined;
@@ -743,13 +751,12 @@ async function verifyNormalEvaluation(mode, source) {
     await detail.getByRole('button', { name: action }).click();
     await waitFor(async () => (await receiptFor(alert))?.selectionAck, 'normal selection acknowledgement');
     if (evidence) {
-      await detail.getByText(/서버에 기록했어요/).waitFor();
+      await detail.getByText(/서버에 선택 기록을 저장했어요/).waitFor();
       await screen(`selection-${mode}-${slot}`, detail);
     }
     await detail.close();
   }
-  await clock(2 * FIXED_INTERVAL_MS + 3000);
-  await end();
+  await heading('작업을 종료했어요');
   const savedState = await disk();
   const submissions = mode === 'AI' ? savedState.userAnalysis.submissions : savedState.userFixedAlerts.submissions;
   console.log(`PASS normal evaluation ${mode}: two notifications and choices acknowledged without fault injection`);
@@ -985,7 +992,7 @@ async function verifyFixedUi(fixedExtension) {
   const failedPostCount = fixedRequests(record).length;
   delete mock.faults.dropFixed;
   await alarm();
-  await status('confirmed', '현재 회차 후보 확인 완료');
+  await status('confirmed', '알림 준비됨');
   await screen('fixed-confirmed');
   const first = record.fixedSlots.get(1);
   await waitFor(() => nativeListed(first), 'fixed candidate submitted');
@@ -1005,7 +1012,7 @@ async function verifyFixedUi(fixedExtension) {
     await screen(`fixed-get-${expected}`);
     delete mock.faults[fault];
     await alarm();
-    await status('confirmed', '현재 회차 후보 확인 완료');
+    await status('confirmed', '알림 준비됨');
   }
   const timed = holdResponse('holdAnalysis');
   try {
@@ -1016,7 +1023,7 @@ async function verifyFixedUi(fixedExtension) {
     await status('delayed', '알림 확인 지연');
   } finally { timed.release(); }
   await alarm();
-  await status('confirmed', '현재 회차 후보 확인 완료');
+  await status('confirmed', '알림 준비됨');
   await screen('fixed-recovered');
   assert.deepEqual(await worker.evaluate(() => globalThis.notificationTest.attempts), [nativeId(first)]);
   console.log('PASS fixed UI: GET 503, invalid response, missing candidate, timeout and recovery without duplicate submission');
@@ -1032,7 +1039,7 @@ async function verifyFixedUi(fixedExtension) {
     globalThis.notificationTest.denied = false;
     globalThis.notificationTest.permission('granted');
   });
-  await status('confirmed', '현재 회차 후보 확인 완료');
+  await status('confirmed', '알림 준비됨');
   assert.deepEqual(await worker.evaluate(() => globalThis.notificationTest.attempts), [nativeId(first)]);
   console.log('PASS fixed UI: Chrome notification denial and restoration without disabling collection');
 
@@ -1063,7 +1070,7 @@ async function verifyFixedUi(fixedExtension) {
   assert.equal((await state()).alertMode, 'FIXED_INTERVAL');
   await clock(4 * FIXED_INTERVAL_MS);
   await alarm();
-  await status('confirmed', '현재 회차 후보 확인 완료');
+  await status('confirmed', '알림 준비됨');
   assert.deepEqual([...record.fixedSlots.keys()], [1, 4]);
 
   await mock.offline();
@@ -1073,7 +1080,7 @@ async function verifyFixedUi(fixedExtension) {
     await screen('fixed-suspended');
   } finally { await mock.online(); }
   await command({ type: 'reconnect' });
-  await status('confirmed', '현재 회차 후보 확인 완료');
+  await status('confirmed', '알림 준비됨');
 
   await end();
   assert.equal((await state()).fixedAlertStatus, undefined);
@@ -1200,7 +1207,7 @@ async function verifyEvaluationMode(mode, source) {
   mock.faults.receiptRequest = ({ kind, alert }) => kind === 'responses' && alert === second
     ? { status: 429, retryAfter: '1200' } : undefined;
   await clock(secondTime + 1300);
-  await secondDetail.getByRole('button', { name: '탐색 계속하기' }).click();
+  await secondDetail.getByRole('button', { name: '목표로 돌아가기' }).click();
   await waitFor(async () => (await receiptFor(second))?.selectionDelivery?.phase === 'retry-wait', 'selection failed before server storage');
   assert.equal(second.selection, undefined);
   await secondDetail.close();
@@ -1366,6 +1373,7 @@ async function verifyComparison() {
     assert.equal(stats.localChoiceRate, 1);
     assert.equal(stats.serverChoiceRate, 1);
     assert.equal(stats.choiceAck, 2);
+    assert.equal(stats.endSessionRate, 0.5);
   }
   const ai = await verifyEvaluationMode('AI', extension);
   const fixed = await verifyEvaluationMode('FIXED_INTERVAL', fixedExtension);
@@ -1388,8 +1396,8 @@ async function verifyComparison() {
     assert.equal(stats.detailShownRate, 1);
     assert.equal(stats.localChoiceRate, 1);
     assert.equal(stats.serverChoiceRate, 1);
-    assert.equal(stats.returnToGoalRate, 0.5);
-    assert.equal(stats.continueBrowsingRate, 0.5);
+    assert.equal(stats.returnToGoalRate, 1);
+    assert.equal(stats.continueBrowsingRate, 0);
     assert.equal(stats.conflictRecords, 0);
   }
   assert.deepEqual(results.records.map(row => row.reason), ['ALERT_MODE_MISMATCH', 'PRIVACY_WITHDRAWN']);
@@ -1440,7 +1448,7 @@ async function verifyOutboxRecovery() {
   await context.close(); context = undefined;
   await launch(profile, join(temp, profile + '-extension'));
   await openPopup();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   assert.equal((await state()).receiptPending, false);
   const other = mock.accounts.get('Bearer ' + BOB);
   other.consentId = crypto.randomUUID();
@@ -1469,6 +1477,7 @@ async function verifyOutboxRecovery() {
   await alarm();
   assert.equal(receiptRequests(a, 'responses').length, 3);
   delete mock.faults.receiptRequest;
+  await popup.locator('.settings').evaluate(el => { el.open = true; });
   await button('미확인 알림 기록 다시 보내기').waitFor();
   if (evidence) await screen('receipt-recovery');
   await button('미확인 알림 기록 다시 보내기').click();
@@ -1485,11 +1494,11 @@ async function verifyOutboxRecovery() {
   await waitFor(async () => (await receiptFor(c))?.shownAck, 'wrong-session shown ACK reconciled from history');
   delete mock.faults.notificationResponse;
   assert.ok(mock.requests.filter(request => request.url === historyPath).length > historyReads);
-  c.selection = { feedbackId: crypto.randomUUID(), alertId: c.alertId, action: 'RETURN_TO_GOAL', selectedAt: c.shownAt };
-  await detailC.getByRole('button', { name: '탐색 계속하기' }).click();
-  await detailC.getByText(/서버에서 거절되거나 충돌했어요/).waitFor();
+  c.selection = { feedbackId: crypto.randomUUID(), alertId: c.alertId, action: 'CONTINUE_BROWSING', selectedAt: c.shownAt };
+  await detailC.getByRole('button', { name: '목표로 돌아가기' }).click();
+  await detailC.getByText(/서버 저장을 확인하지 못했어요/).waitFor();
   const conflict = await receiptFor(c);
-  assert.equal(conflict.selection.action, 'CONTINUE_BROWSING');
+  assert.equal(conflict.selection.action, 'RETURN_TO_GOAL');
   assert.equal(conflict.selectionDelivery.code, 'RESPONSE_ALREADY_RECORDED');
   assert.equal(conflict.selectionAck, undefined);
 
@@ -1515,7 +1524,7 @@ async function verifyOutboxRecovery() {
 
 async function verifyArchiveUpgrade(legacyExtension) {
   const profile = 'migration';
-  await launchNotificationTest(profile, resolve(legacyExtension));
+  await launchNotificationTest(profile, resolve(legacyExtension), 'AI', true);
   await start('이전 버전에서 알림 선택 영수증 저장하기');
   const first = lastSession();
   const { alert: acked, detail: ackedDetail } = await openAlert(first, 1);
@@ -1526,7 +1535,7 @@ async function verifyArchiveUpgrade(legacyExtension) {
   mock.faults.dropSelection = 'always';
   await detailA.getByRole('button', { name: '목표로 돌아가기' }).click();
   await waitFor(() => a.selection, 'legacy server applied selection before losing ACK');
-  await end();
+  await end(true);
   await start('이전 버전의 현재 알림 영수증도 복구하기');
   const second = lastSession();
   mock.faults.dropShown = 'always';
@@ -1583,7 +1592,7 @@ const alice = mock.accounts.get('Bearer ' + ALICE);
 async function verifyUserFlow() {
   await launch();
   await openPopup();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   await screen('01-access');
   assert.equal((await command({ type: 'start', goal: 'Blocked unauthenticated goal' })).error, 'auth');
   assert.deepEqual(await command({ type: 'start', goal: 123 }), { error: 'invalid' });
@@ -1591,13 +1600,13 @@ async function verifyUserFlow() {
   if (evidence) await screen('consent');
   assert.equal((await command({ type: 'start', goal: 'Blocked incomplete consent' })).error, 'consent');
   await popup.getByRole('checkbox').check();
-  await button('합성 동의 저장').click();
+  await button('동의하고 계속하기').click();
   await heading('오늘의 작업 목표');
   assert.equal(await button('작업 시작').isDisabled(), true);
   mock.faults.startedAt = new Date(Date.now() - 10000).toISOString();
   const goal = 'React 상태 관리 방식에 대한 자료 조사하기';
-  await popup.getByLabel('최초 작업 목표').fill('  ' + goal + '  ');
-  await popup.getByLabel('최초 작업 목표').focus();
+  await popup.getByLabel('작업 목표', { exact: true }).fill('  ' + goal + '  ');
+  await popup.getByLabel('작업 목표', { exact: true }).focus();
   await popup.keyboard.press('Tab');
   assert.equal(await button('작업 시작').evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle !== 'none'), true);
   await screen('02-goal');
@@ -1646,7 +1655,7 @@ async function verifyUserFlow() {
   assert.ok(mock.requests.some(r => r.method === 'GET' && r.url === `/api/sessions/${first.session.sessionId}`));
   await context.close(); context = undefined;
   await launch(); await openPopup();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   assert.equal((await state()).goal, undefined);
   assert.deepEqual(await popup.evaluate(() => chrome.storage.session.get()), {});
   await login(ALICE, '작업 진행 중');
@@ -1661,7 +1670,8 @@ async function verifyUserFlow() {
   for (let i = 0; i < 4; i++) assert.equal((await state()).serverCheckedAt, checkedAt);
   assert.equal(mock.accessReads, serverReadCount, 'status never probes HTTP');
   assert.equal((await command({ type: 'access' })).error, 'network');
-  await popup.getByText('서버 응답 실패', { exact: true }).waitFor();
+  await popup.locator('.settings').evaluate(el => { el.open = true; });
+  await popup.getByText('연결을 확인해 주세요', { exact: true }).waitFor();
   assert.equal((await state()).lifecycle, 'ACTIVE');
   assert.equal((await state()).collecting, false);
   await screen('05-server-unreachable');
@@ -1679,7 +1689,7 @@ async function verifyUserFlow() {
   const logoutDelay = holdResponse('holdLogout');
   const heldAccess = command({ type: 'access' });
   await accessDelay.received();
-  await popup.getByText('연결 및 동의 설정', { exact: true }).click();
+  if (!await button('접근 상태 확인').isVisible()) await popup.getByText('설정 및 개인정보 관리', { exact: true }).click();
   if (evidence) await screen('settings');
   await button('접근 상태 확인').click();
   assert.equal(await button('접근 상태 확인').isDisabled(), true);
@@ -1703,7 +1713,7 @@ async function verifyUserFlow() {
     assert.equal((await heldAccess).snapshot.collecting, false);
   } finally { logoutDelay.release(); accessDelay.release(); }
   await logoutView.close();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   if (evidence) await screen('logout');
   await login(ALICE, '작업 진행 중');
   await waitFor(async () => (await state()).collecting, 'same owned session after logout and reauthentication');
@@ -1769,7 +1779,7 @@ async function verifyUserFlow() {
     await endDelay.received();
     assert.equal(mock.requests.filter(r => r.url === `/api/sessions/${second.session.sessionId}/end`).length, 1);
   } finally { endDelay.release(); }
-  await heading('작업 종료 완료');
+  await heading('작업을 종료했어요');
   assert.equal((await sendFrom(oldView, stop)).error, 'blocked');
   await oldView.close();
   assert.equal(second.visits.size, 1);
@@ -1780,9 +1790,9 @@ async function verifyUserFlow() {
   assert.equal(sole.applied, 1);
   console.log('PASS B/D: distinct sessions, persisted POST and PATCH replay without duplicate writes');
 
-  await button('새 작업 준비').click();
+  await button('새 작업 시작').click();
   const thirdGoal = '서비스 워커 재시작 뒤 시작 요청 검증';
-  await popup.getByLabel('최초 작업 목표').fill(thirdGoal);
+  await popup.getByLabel('작업 목표', { exact: true }).fill(thirdGoal);
   mock.faults.dropStart = true;
   await button('작업 시작').click();
   await popup.getByRole('alert').waitFor();
@@ -1815,7 +1825,7 @@ async function verifyUserFlow() {
   assert.equal((await oldStart).snapshot.collecting, false);
   assert.equal((await disk()).start.idempotencyKey, thirdKey);
   await pendingOwnerView.close();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   await login(ALICE, '작업 시작 확인 중');
   await button('같은 시작 요청 다시 확인').click();
   await heading('작업 진행 중');
@@ -1827,7 +1837,7 @@ async function verifyUserFlow() {
   mock.faults.dropEnd = true;
   mock.faults.offlineQuery = true;
   await button('작업 종료').click();
-  await heading('작업 종료 확인 중');
+  await heading('작업을 종료하고 있어요');
   await waitFor(() => third.session.status === 'ENDED', 'server applied END before client ACK');
   assert.equal((await state()).endedAt, undefined, 'server completion without a verified ACK is hidden');
   await screen('06-ending');
@@ -1837,14 +1847,14 @@ async function verifyUserFlow() {
   await waitFor(async () => (await state()).lifecycle === 'END_PENDING', 'persisted END_PENDING');
   mock.faults.offlineQuery = false;
   mock.faults.dropEnd = false;
-  await button('전송 및 종료 다시 확인').click();
-  await heading('작업 종료 완료');
+  await button('작업 종료 다시 확인').click();
+  await heading('작업을 종료했어요');
   assert.equal((await state()).endedAt, third.session.endedAt);
   assert.equal(mock.requests.filter(r => r.url.endsWith('/end')).length, priorEnds);
   assert.ok(mock.requests.some(r => r.method === 'GET' && r.url === `/api/sessions/${third.session.sessionId}`));
   await screen('07-ended');
   if (evidence) {
-    await button('새 작업 준비').click();
+    await button('새 작업 시작').click();
     await heading('오늘의 작업 목표');
     await screen('08-next');
   }
@@ -1907,12 +1917,12 @@ async function verifyUserFlow() {
   await popup.bringToFront();
 
   alice.expiresAt = new Date(0).toISOString();
-  await popup.getByText('연결 및 동의 설정', { exact: true }).click();
+  if (!await button('접근 상태 확인').isVisible()) await popup.getByText('설정 및 개인정보 관리', { exact: true }).click();
   await button('접근 상태 확인').click();
-  await heading('합성 계정으로 시작');
+  await heading('Focus Recovery 시작하기');
   assert.equal((await state()).collecting, false);
   assert.equal((await state()).connection, 'auth-required');
-  await login(BOB, '합성 계정으로 시작');
+  await login(BOB, 'Focus Recovery 시작하기');
   await popup.getByRole('alert').waitFor();
   assert.equal((await state()).goal, undefined);
   assert.equal((await state()).access, 'account');
@@ -1974,7 +1984,7 @@ async function verifyUserFlow() {
   await launch('withdraw-start'); await openPopup();
   await login(BOB);
   await popup.getByRole('checkbox').check();
-  await button('합성 동의 저장').click();
+  await button('동의하고 계속하기').click();
   await heading('오늘의 작업 목표');
   let releaseNew;
   mock.faults.holdStart = new Promise(resolve => { releaseNew = resolve; });
@@ -1999,25 +2009,266 @@ async function verifyUserFlow() {
   console.log(JSON.stringify({ result: 'PASS', chrome: version, scenarios: 18, firstSessionVisits: first.visits.size, posts, patches }));
 }
 
+async function verifyIssue159() {
+  await instrumentExtension(extension, join(temp, 'issue159-extension'));
+  await launch('issue159', join(temp, 'issue159-extension'));
+  await openPopup();
+  await heading('Focus Recovery 시작하기');
+  await screen('welcome');
+  assert.equal(await popup.getByRole('link', { name: /예제 페이지/ }).isVisible(), false);
+  await login();
+  await screen('consent');
+  await popup.getByRole('checkbox').check();
+  await button('동의하고 계속하기').click();
+  await heading('오늘의 작업 목표');
+  const goal = '자전거 대여 기록 분석을 위한 공공데이터 조사';
+  await popup.getByLabel('작업 목표', { exact: true }).fill(goal);
+  await screen('goal');
+  const holdStart = Promise.withResolvers();
+  mock.faults.holdStart = holdStart.promise;
+  await button('작업 시작').click();
+  try {
+    await heading('작업 시작 확인 중');
+    assert.equal((await state()).collecting, false);
+    await screen('starting');
+  } finally {
+    holdStart.resolve();
+    delete mock.faults.holdStart;
+  }
+  await heading('작업 진행 중');
+  const record = lastSession();
+  await screen('active');
+  const browse = await context.newPage();
+  for (const [index, letter] of ['a', 'b', 'c'].entries()) {
+    await browse.goto(fixture(letter));
+    await browse.bringToFront();
+    await waitFor(() => record.visits.size === index + 1, 'eligible fixture visit');
+  }
+  assert.ok([...record.visits.values()].every(visit => visit.original.activeDurationMs >= 5000));
+  for (const [index, status, label] of [[1, 'NORMAL', '정상 탐색'], [2, 'TRANSITION', '이탈 가능성 관찰']]) {
+    setAnalysis(record, { windowIndex: index, state: status });
+    await alarm();
+    await popup.getByText(label, { exact: true }).waitFor();
+    await screen(status.toLowerCase());
+  }
+  const first = await openAlert(record, 3);
+  await first.detail.getByRole('button', { name: '목표로 돌아가기' }).click();
+  await first.detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+  await screen('return-to-goal', first.detail);
+  assert.equal(record.session.status, 'ACTIVE');
+  assert.equal(first.alert.selection.action, 'RETURN_TO_GOAL');
+  assert.equal((await state()).goal, goal);
+  await first.detail.close();
+
+  const { alert, detail } = await openAlert(record, 4);
+  await popup.getByText('목표 이탈', { exact: true }).waitFor();
+  await screen('drift');
+  await detail.setViewportSize({ width: 412, height: 620 });
+  await detail.getByRole('button', { name: '종료', exact: true }).waitFor();
+  await screen('01_drift_notification', detail);
+  const duplicate = await context.newPage();
+  await duplicate.goto(detail.url());
+  const viewId = new URL(detail.url()).searchParams.get('alert');
+
+  const selection = holdResponse('holdSelection', request => request.alert === alert);
+  const ending = holdResponse('holdEnd');
+  try {
+    await detail.getByRole('button', { name: '종료', exact: true }).click();
+    await selection.received();
+    await ending.received();
+    await heading('작업을 종료하고 있어요');
+    assert.equal((await state()).collecting, false);
+    assert.equal((await disk()).end.requestedAt, (await receiptFor(alert)).selection.selectedAt);
+    assert.equal(alert.selection.action, 'END_SESSION');
+    for (const action of ['END_SESSION', 'RETURN_TO_GOAL']) {
+      const reply = await sendFrom(duplicate, { type: 'alert-select', viewId, action });
+      assert.equal(reply.detail, undefined);
+    }
+    await detail.getByText(/서버 확인을 기다리고 있어요/).waitFor();
+    await screen('selection-pending', detail);
+    await screen('ending');
+    selection.release();
+    await detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+    assert.equal((await receiptFor(alert)).feedbackId, alert.selection.feedbackId);
+    await screen('02_user_selection_record', detail);
+    assert.equal((await state()).lifecycle, 'END_PENDING');
+    mock.faults.failEndResponse = true;
+    ending.release();
+    await waitFor(async () => (await disk()).end?.phase === 'retry-wait', 'lost END acknowledgement');
+    await recoverWorker(snapshot => snapshot?.lifecycle === 'ENDED');
+    await heading('작업을 종료했어요');
+    await detail.getByText('서버에서 작업 종료를 확인했어요.').waitFor();
+  } finally {
+    selection.release();
+    ending.release();
+    delete mock.faults.failEndResponse;
+  }
+  assert.equal((await state()).endedAt, record.session.endedAt);
+  assert.equal(mock.requests.filter(r => r.method === 'POST' && r.url.endsWith('/end')).length, 1);
+  assert.equal(receiptRequests(alert, 'responses').length, 1);
+  await screen('03_session_ended');
+  const postCount = writes().length;
+  const submissionCount = await worker.evaluate(() => globalThis.notificationTest.attempts.length);
+  await browse.goto(fixture('d'));
+  await browse.bringToFront();
+  setAnalysis(record, { windowIndex: 5, state: 'DRIFT', candidate: true });
+  await alarm();
+  await new Promise(resolve => setTimeout(resolve, 5600));
+  assert.equal(writes().length, postCount);
+  assert.equal(await worker.evaluate(() => globalThis.notificationTest.attempts.length), submissionCount);
+  assert.deepEqual(await worker.evaluate(() => chrome.notifications.getAll()), {});
+  await button('새 작업 시작').click();
+  await heading('오늘의 작업 목표');
+  await screen('new-task');
+  await start('다음 작업의 새로운 목표를 확인하기');
+  assert.notEqual(lastSession().session.sessionId, record.session.sessionId);
+  await detail.getByText('현재 확인할 수 있는 알림이 없어요.').waitFor();
+  if (evidence) await writeFile(join(evidence, 'issue159.json'), JSON.stringify({
+    chrome: version, goal, visits: record.visits.size, sameSession: true,
+    selection: alert.selection.action, selectionAcknowledged: true, start: record.session.startedAt,
+    end: record.session.endedAt, endPostCount: 1, endAckRecoveredByQuery: true,
+    newVisitWritesAfterEnd: 0, newNotificationAttemptsAfterEnd: 0,
+  }, null, 2));
+  console.log('PASS #159: actual UI, both choices, END response recovery, no collection/alerts after END and new session');
+}
+
+async function verifyEndRecovery() {
+  const endButton = detail => detail.getByRole('button', { name: '종료', exact: true });
+  const endPosts = record => mock.requests.filter(request =>
+    request.method === 'POST' && request.url === `/api/sessions/${record.session.sessionId}/end`);
+  async function reminder(profile) {
+    await launchNotificationTest(profile);
+    await start('자전거 대여 기록 분석을 위한 공공데이터 조사');
+    const record = lastSession();
+    return { record, ...await openAlert(record, 1) };
+  }
+
+  {
+    const { record, detail: stale } = await reminder('analysis-offline-during-end');
+    await endButton(stale).waitFor();
+    setAnalysis(record, { windowIndex: 2, state: 'NORMAL' });
+    await waitFor(async () => { await alarm(); return (await state()).finalState === 'NORMAL'; }, 'new decision replaces the shown alert');
+    const staleViewId = new URL(stale.url()).searchParams.get('alert');
+    const rejected = await sendFrom(stale, { type: 'alert-select', viewId: staleViewId, action: 'END_SESSION' });
+    assert.equal(rejected.detail, undefined);
+    assert.equal((await state()).collecting, true);
+    assert.equal(endPosts(record).length, 0);
+    await stale.close();
+    const { alert, detail } = await openAlert(record, 3);
+    await endButton(detail).waitFor();
+    mock.faults.offlineAnalysis = true;
+    await endButton(detail).click();
+    await heading('작업을 종료했어요');
+    await detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+    assert.equal(alert.selection.action, 'END_SESSION');
+    assert.equal((await state()).collecting, false);
+    assert.equal(endPosts(record).length, 1);
+    const tab = await context.newPage();
+    await tab.goto(fixture('d'));
+    await tab.bringToFront();
+    await new Promise(resolve => setTimeout(resolve, 5600));
+    assert.equal(record.visits.size, 0);
+    assert.equal(writes().length, 0);
+    console.log('PASS END recovery: analysis 503 does not prevent stopping or allow new visits');
+  }
+
+  {
+    const { record, alert, detail } = await reminder('authentication-expired-during-end');
+    mock.faults.rejectEndAuthentication = true;
+    await endButton(detail).click();
+    await heading('Focus Recovery 시작하기');
+    await waitFor(async () => (await disk()).end?.code === 'AUTHENTICATION_REQUIRED', 'persistent 401');
+    assert.equal(record.session.status, 'ACTIVE');
+    assert.equal((await state()).collecting, false);
+    assert.equal(endPosts(record).length, 1);
+    delete mock.faults.rejectEndAuthentication;
+    await login(ALICE, '작업을 종료했어요');
+    const receipt = await receiptFor(alert);
+    if (!receipt.selectionAck && receipt.selectionDelivery.nextRetryAt) {
+      await setWorkerTime(receipt.selectionDelivery.nextRetryAt + 1);
+    }
+    await waitFor(async () => { await alarm(); return (await receiptFor(alert))?.selectionAck; }, 'choice restored after reauthentication');
+    await detail.getByText('서버에 선택 기록을 저장했어요.').waitFor();
+    assert.equal(alert.selection.action, 'END_SESSION');
+    assert.deepEqual(endPosts(record).map(request => request.body), [{}, {}]);
+    console.log('PASS END recovery: reauthentication resumes the original request after HTTP 401');
+  }
+
+  {
+    const { record, detail } = await reminder('logout-at-end-checkpoint');
+    const boot = await worker.evaluate(() => globalThis.notificationTest.boot);
+    await testHook('pause', 'end-checkpoint');
+    try {
+      await endButton(detail).click();
+      await waitFor(() => worker.evaluate(() => globalThis.notificationTest.paused), 'END checkpoint paused');
+      await command({ type: 'logout' });
+    } finally {
+      await worker.evaluate(() => globalThis.notificationTest.release?.());
+    }
+    await waitFor(async () => (await disk()).end?.phase === 'queued', 'unsent END queued after logout');
+    assert.equal((await disk()).end.attempts, 0);
+    assert.equal(endPosts(record).length, 0);
+    await login(ALICE, '작업을 종료했어요');
+    assert.equal(await worker.evaluate(() => globalThis.notificationTest.boot), boot);
+    assert.equal(endPosts(record).length, 1);
+    console.log('PASS END recovery: logout at the sending checkpoint requeues END without restarting the Worker');
+  }
+
+  {
+    const { record, detail: original } = await reminder('withdraw-while-end-replies-pending');
+    const detail = await context.newPage();
+    await detail.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message, ...args) => {
+        const response = send(message, ...args);
+        if (message?.type !== 'alert-select') return response;
+        return response.then(reply => new Promise(resolve => {
+          globalThis.releaseSelectionReply = () => resolve(reply);
+        }));
+      };
+    });
+    await detail.goto(original.url());
+    await detail.bringToFront();
+    await original.close();
+    const endReply = holdResponse('holdEnd');
+    try {
+      await endButton(detail).click();
+      await endReply.received();
+      await detail.waitForFunction(() => !!globalThis.releaseSelectionReply);
+      assert.equal(await detail.getByText(record.session.goalText, { exact: true }).isVisible(), true);
+      assert.equal((await command({ type: 'withdraw' })).snapshot.access, 'withdrawn');
+      await detail.getByText('현재 확인할 수 있는 알림이 없어요.').waitFor({ timeout: 4000 });
+      await detail.evaluate(() => globalThis.releaseSelectionReply());
+      endReply.release();
+      await waitFor(async () => (await disk()).end?.phase === 'retry-wait', 'old END reply discarded');
+      assert.equal(await detail.getByText(record.session.goalText, { exact: true }).count(), 0);
+      assert.equal((await disk()).withdrawal.phase, 'acknowledged');
+      assert.equal((await state()).collecting, false);
+      assert.equal(endPosts(record).length, 1);
+    } finally { endReply.release(); }
+    console.log('PASS END recovery: withdrawal hides the goal and fences late choice and END replies');
+  }
+}
+
 async function verifyUiPresentation() {
   await launch('ui', extension, process.env.HEADED ? null : viewport);
   await openPopup();
   await popup.setViewportSize({ width: 320, height: 550 });
-  await heading('합성 계정으로 시작');
-  const credential = popup.getByLabel('합성 테스트 자격정보');
+  await heading('Focus Recovery 시작하기');
+  const credential = popup.getByLabel('인증 정보');
   await credential.fill(ALICE);
   await credential.press('Enter');
-  await heading('합성 수집 동의');
+  await heading('탐색 기록 수집 동의');
   const checkbox = popup.getByRole('checkbox');
   assert.equal(await checkbox.isChecked(), false);
-  assert.equal(await button('합성 동의 저장').isDisabled(), true);
+  assert.equal(await button('동의하고 계속하기').isDisabled(), true);
   await checkbox.focus();
   await popup.keyboard.press('Space');
   await popup.keyboard.press('Tab');
-  assert.equal(await button('합성 동의 저장').evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle !== 'none'), true);
+  assert.equal(await button('동의하고 계속하기').evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle !== 'none'), true);
   await popup.keyboard.press('Enter');
   await heading('오늘의 작업 목표');
-  const field = popup.getByLabel('최초 작업 목표');
+  const field = popup.getByLabel('작업 목표', { exact: true });
   for (const [value, length, valid] of [
     ['    ', 0, false], ['한글두개', 4, false], ['  한글다섯자  ', 5, true],
     [`  ${'한'.repeat(147)}\nAB  `, 150, true], ['한'.repeat(151), 151, false],
@@ -2080,9 +2331,9 @@ async function verifyUiPresentation() {
     console.log(`PASS native toolbar popup: ${actual.width}×${actual.height}, settings scroll, close and restore`);
   }
 
-  await popup.locator('summary').focus();
+  await popup.locator('.settings > summary').focus();
   await popup.keyboard.press('Enter');
-  const withdraw = button('합성 동의 철회');
+  const withdraw = button('데이터 수집 동의 철회');
   await withdraw.focus();
   await popup.keyboard.press('Enter');
   const dialog = popup.getByRole('dialog', { name: '수집 동의를 철회할까요?' });
@@ -2112,7 +2363,9 @@ async function verifyUiPresentation() {
 }
 
 try {
-  if (process.argv.includes('--evaluation')) await verifyComparison();
+  if (process.argv.includes('--issue-159')) await verifyIssue159();
+  else if (process.argv.includes('--end-recovery')) await verifyEndRecovery();
+  else if (process.argv.includes('--evaluation')) await verifyComparison();
   else if (process.argv.includes('--fixed-ui')) await verifyFixedUi(resolve(process.env.USER_FIXED_EXTENSION));
   else if (process.argv.includes('--fixed-validity')) await verifyFixedValidity(resolve(process.env.USER_FIXED_EXTENSION));
   else if (process.argv.includes('--recovery-only')) await verifySubmissionRecovery();

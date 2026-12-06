@@ -20,6 +20,8 @@ a { color: var(--primary); text-underline-offset: .18em; }
 }
 .flow { display: grid; gap: var(--space-4); }
 .lead { color: var(--secondary-text); }
+.icon { display: inline-block; margin-inline-end: .45em; font-weight: 800; line-height: 1; }
+.visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .field { display: grid; gap: var(--space-2); }
 .field > label { font-weight: 700; }
 .field-note { color: var(--muted-text); font-size: var(--small-size); }
@@ -34,7 +36,7 @@ a { color: var(--primary); text-underline-offset: .18em; }
   padding: var(--space-3);
   font: inherit;
 }
-textarea { resize: vertical; min-block-size: 6rem; }
+textarea { resize: vertical; min-block-size: 6rem; border-color: var(--primary); }
 :where(input, textarea)::placeholder { color: var(--muted-text); }
 :where(input, textarea):disabled { background: var(--disabled-surface); color: var(--disabled); }
 :where(input, textarea)[aria-invalid="true"] { border-color: var(--error); }
@@ -93,7 +95,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
 .tone--info { --state-text: var(--info); --state-surface: var(--info-surface); }
 .status-badge {
   display: inline-flex;
-  gap: var(--space-2);
+  gap: .3rem;
   align-items: baseline;
   border-radius: var(--radius-small);
   padding: var(--space-1) var(--space-2);
@@ -104,7 +106,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
   font-weight: 700;
   text-align: start;
 }
-.status-dot { inline-size: .375rem; block-size: .375rem; flex: none; border-radius: 50%; background: currentColor; }
+.status-badge .icon { margin: 0; }
 .notice {
   padding: var(--space-3);
   border-inline-start: 3px solid var(--state-text);
@@ -114,7 +116,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
 }
 .notice :is(strong, p) + p { margin-block-start: var(--space-1); }
 
-.site-header, .site-footer {
+.site-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -122,7 +124,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5);
 }
-.site-header { border-bottom: var(--line); }
+.site-header { border-bottom: var(--line); background: var(--subtle); }
 .brand {
   display: flex;
   align-items: center;
@@ -140,8 +142,6 @@ textarea { resize: vertical; min-block-size: 6rem; }
   font-size: var(--small-size);
   font-weight: 700;
 }
-.site-footer { border-top: var(--line); font-size: var(--small-size); }
-.site-footer a { font-weight: 700; }
 .goal-card {
   background: var(--primary);
   color: var(--goal-text);
@@ -165,7 +165,9 @@ textarea { resize: vertical; min-block-size: 6rem; }
 }
 .facts dt { color: var(--secondary-text); flex: 0 1 auto; }
 .facts dd { text-align: end; }
-.consent-facts dd { font-weight: 650; }
+.facts dd { font-weight: 650; }
+.consent-facts dt { flex: 0 0 2rem; }
+.consent-facts dd { font-weight: 500; text-align: start; flex: 1; }
 
 .toolbar-popup { inline-size: var(--popup-width); }
 .popup {
@@ -174,6 +176,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
   background: var(--surface);
 }
 .workspace { padding: var(--space-5); }
+.workspace > h1 .icon { color: var(--success); }
 .session-times {
   display: flex;
   flex-wrap: wrap;
@@ -182,10 +185,10 @@ textarea { resize: vertical; min-block-size: 6rem; }
   border: var(--line);
   border-radius: var(--radius-control);
 }
-.session-times > div { display: grid; align-content: center; }
+.session-times > div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex: 1; }
 .session-times dt { color: var(--muted-text); font-size: var(--small-size); }
 .session-times dd { font-size: var(--small-size); color: var(--secondary-text); }
-.session-times .elapsed dd { font-size: var(--time-size); color: var(--text); font-weight: 750; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.session-times .elapsed dd { font-size: var(--time-size); color: var(--text); font-weight: 750; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .receipt-section { border-top: var(--line); padding-top: var(--space-4); }
 .receipt-copy { display: grid; gap: var(--space-2); color: var(--secondary-text); }
 .previous-receipts { display: block; color: var(--muted-text); font-size: var(--small-size); }
@@ -196,6 +199,7 @@ textarea { resize: vertical; min-block-size: 6rem; }
 }
 .settings summary { cursor: pointer; padding-block: var(--space-3); font-weight: 700; color: var(--primary); }
 .settings-content { padding-block: 0 var(--space-5); }
+.diagnostics { border-top: var(--line); font-size: var(--small-size); }
 .privacy-actions, .dialog-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .privacy-actions { border-top: var(--line); padding-top: var(--space-3); }
 dialog {
@@ -216,17 +220,30 @@ dialog::backdrop { background: #182a2466; }
   margin: clamp(var(--space-3), 8vh, var(--space-12)) auto;
   border: var(--line);
   border-radius: var(--radius-large);
+  overflow: hidden;
   background: var(--surface);
   box-shadow: var(--elevation);
 }
 .alert-page .site-header { padding-inline: clamp(var(--space-4), 5vw, var(--space-8)); }
 .alert-content { gap: var(--space-5); padding: clamp(var(--space-4), 5vw, var(--space-8)); }
 .alert-content h1 { font-size: clamp(var(--title-size), 5vw, 2rem); }
+.alert-heading { gap: var(--space-3); }
+.alert-symbol {
+  display: grid;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border-radius: var(--radius-control);
+  color: var(--state-text);
+  background: var(--state-surface);
+  font-size: 1.375rem;
+  font-weight: 800;
+}
 .alert-content .lead { max-inline-size: 32rem; }
 .alert-content .goal-card { padding: clamp(var(--space-4), 5vw, var(--space-6)); }
 .alert-content .goal-text { font-size: clamp(var(--section-size), 3vw, 1.375rem); }
 .alert-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
 
 @media (max-width: 340px) {
-  .site-header, .site-footer, .settings, .workspace { padding-inline: var(--space-4); }
+  .site-header, .settings, .workspace { padding-inline: var(--space-4); }
 }

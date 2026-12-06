@@ -282,13 +282,14 @@ AI 방식 또는 고정 주기 방식의 목표 재제시 알림에 대한 사�
 | feedbackId | 선택 결과 식별자 |
 | sessionId | 작업 세션 식별자 |
 | alertId | 대상 알림 이벤트 식별자 |
-| action | RETURN_TO_GOAL 또는 CONTINUE_BROWSING |
+| action | RETURN_TO_GOAL, CONTINUE_BROWSING(이전 버전), END_SESSION |
 | selectedAt | 선택 시각 |
 
 #### 예외 및 제한사항
 
 - 존재하지 않는 알림에 대한 선택은 저장하지 않는다.
 - 동일 alertId에 대한 선택 결과가 중복 생성되지 않아야 한다.
+- END_SESSION은 알림에서 작업 종료를 선택했다는 기록이다. 실제 종료는 기존 `POST /api/sessions/{sessionId}/end`로 처리한다.
 - 기존 최초 선택 저장·같은 요청 멱등·다른 선택 충돌 규칙을 유지한다. 미응답/닫기 UX는 별도다.
 - 사용자 선택은 실시간 모델 개인화에 사용하지 않는다.
 

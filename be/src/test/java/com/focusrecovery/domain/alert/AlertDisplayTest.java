@@ -267,6 +267,26 @@ class AlertDisplayTest {
 	}
 
 	@Test
+	void 종료_선택은_세션_종료_뒤에도_동일한_응답으로_복구된다() throws Exception {
+		Instant shownAt = alert.getCreatedAt().plusSeconds(2);
+		Instant selectedAt = shownAt.plusSeconds(4);
+		now.set(selectedAt.plusSeconds(1));
+		shown(sessionId, alert.getAlertId(), shownAt).andExpect(status().isOk());
+		Instant endedAt = endSession(sessionId);
+
+		String feedbackId = JsonPath.read(respond(sessionId, alert.getAlertId(), "END_SESSION", selectedAt, shownAt)
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.action").value("END_SESSION"))
+			.andReturn().getResponse().getContentAsString(), "$.feedbackId");
+		respond(sessionId, alert.getAlertId(), "END_SESSION", selectedAt, shownAt).andExpect(status().isOk())
+			.andExpect(jsonPath("$.feedbackId").value(feedbackId));
+		respond(sessionId, alert.getAlertId(), "CONTINUE_BROWSING", selectedAt, shownAt)
+			.andExpect(status().isConflict());
+		assertThat(endSession(sessionId)).isEqualTo(endedAt);
+		assertThat(responseRepository.count()).isEqualTo(1);
+	}
+
+	@Test
 	void 응답이_표시_확인보다_먼저_오면_shownAt과_선택을_함께_저장한다() throws Exception {
 		Instant shownAt = alert.getCreatedAt().plusSeconds(1);
 

@@ -1,5 +1,6 @@
 import { validGoal } from '../src/shared/goal';
 import type { ReceiptPhase } from '../src/v2/notification-store';
+import type { NotificationReceipt } from '../src/v2/notifications';
 import type { AlertMode, V2State } from '../src/v2/state';
 import type { Decision } from '../src/v2/status';
 import { UUID4 } from '../src/v2/contract';
@@ -42,7 +43,7 @@ export function parseAlertKey(value: unknown) {
 }
 export const alertUrl = (viewId: string) => chrome.runtime.getURL(USER_POPUP) + '?alert=' + viewId;
 const detailCommands = ['alert-open', 'alert-view', 'alert-shown'] as const;
-const actions = ['RETURN_TO_GOAL', 'CONTINUE_BROWSING'] as const;
+const actions = ['RETURN_TO_GOAL', 'END_SESSION'] as const;
 export type AlertAction = typeof actions[number];
 export type AlertCommand = { type: typeof detailCommands[number]; viewId: string }
   | { type: 'alert-select'; viewId: string; action: AlertAction };
@@ -50,7 +51,8 @@ export interface AlertDetail {
   alertType: AlertMode;
   goal: string;
   shown: boolean;
-  action?: AlertAction;
+  action?: NonNullable<NotificationReceipt['selection']>['action'];
+  endStatus?: 'pending' | 'delayed' | 'confirmed';
   acknowledged?: boolean;
   shownDelivery?: ReceiptPhase;
   selectionDelivery?: ReceiptPhase;

@@ -4,7 +4,7 @@ import { MOCK_ORIGIN } from '../user/mock-config.ts';
 
 const size = 20;
 const modes = ['AI', 'FIXED_INTERVAL'];
-const actions = ['RETURN_TO_GOAL', 'CONTINUE_BROWSING'];
+const actions = ['RETURN_TO_GOAL', 'CONTINUE_BROWSING', 'END_SESSION'];
 const ratio = (value, denominator) => denominator > 0 ? value / denominator : null;
 const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const isUuid = value => typeof value === 'string' && uuid4.test(value);
@@ -67,7 +67,7 @@ export function compareAlerts(samples) {
     sessions: 0, durationMs: 0, backendCandidates: 0, chromeSubmitted: 0, submissionUncertain: 0,
     detailShown: 0, detailShownWithConfirmedSubmission: 0, detailShownWithUncertainSubmission: 0,
     localChoices: 0, serverShown: 0, serverChoices: 0, shownAck: 0, choiceAck: 0,
-    returnToGoal: 0, continueBrowsing: 0, serverReturnToGoal: 0, serverContinueBrowsing: 0,
+    returnToGoal: 0, continueBrowsing: 0, endSession: 0, serverReturnToGoal: 0, serverContinueBrowsing: 0, serverEndSession: 0,
     choiceLatencyMs: 0, serverChoiceLatencyMs: 0, unconfirmedReceipts: 0, shownWithoutLocalChoice: 0, conflictRecords: 0,
     excludedRecords: 0, excludedSessions: 0,
   }]));
@@ -145,11 +145,13 @@ export function compareAlerts(samples) {
       t.localChoices++;
       t.choiceLatencyMs += latency;
       if (receipt.selection.action === actions[0]) t.returnToGoal++;
-      else t.continueBrowsing++;
+      else if (receipt.selection.action === actions[1]) t.continueBrowsing++;
+      else t.endSession++;
       if (server.response) {
         t.serverChoiceLatencyMs += latency;
         if (server.response.action === actions[0]) t.serverReturnToGoal++;
-        else t.serverContinueBrowsing++;
+        else if (server.response.action === actions[1]) t.serverContinueBrowsing++;
+        else t.serverEndSession++;
       }
     }
   }
@@ -159,8 +161,10 @@ export function compareAlerts(samples) {
     t.serverChoiceRate = ratio(t.serverChoices, t.serverShown);
     t.returnToGoalRate = t.localReturnToGoalRate = ratio(t.returnToGoal, t.localChoices);
     t.continueBrowsingRate = t.localContinueBrowsingRate = ratio(t.continueBrowsing, t.localChoices);
+    t.endSessionRate = ratio(t.endSession, t.localChoices);
     t.serverReturnToGoalRate = ratio(t.serverReturnToGoal, t.serverChoices);
     t.serverContinueBrowsingRate = ratio(t.serverContinueBrowsing, t.serverChoices);
+    t.serverEndSessionRate = ratio(t.serverEndSession, t.serverChoices);
     t.meanChoiceMs = ratio(t.choiceLatencyMs, t.localChoices);
     t.meanServerChoiceMs = ratio(t.serverChoiceLatencyMs, t.serverChoices);
     t.chromeSubmittedPerHour = ratio(t.chromeSubmitted, t.durationMs / 3_600_000);
