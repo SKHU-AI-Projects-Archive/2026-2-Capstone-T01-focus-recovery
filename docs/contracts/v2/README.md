@@ -103,7 +103,7 @@ sessionId/visitId/windowId path도 Uuid로 검증한다. Session 생성/종료·
 | activeDurationMs/behaviorVersion/stateVersion | JSON safe integer <=9007199254740991. duration/behaviorVersion>=0, stateVersion>=1. DB BIGINT 전체를 JS로 보내면 안 됨 |
 | tabSwitchCount | integer 0~2147483647 |
 | 문자열 길이 | Schema min/maxLength는 Unicode code points. URL은 추가로 UTF-16 code units<=8192 검사(기존 FE 보호 상한). 본문<=5000, title/query<=500, domain<=253, browserTabKey1~100 |
-| 버전 | wire apiContractVersion const2, session/manifest collectionSpecVersion const`2.0`; 규칙 `suffix3-v2-proposed.1`. 모델4종 버전은 embedding/context/prompt/labelGuide 각각1~200자 |
+| 버전 | wire apiContractVersion const2, session/manifest collectionSpecVersion const`2.0`; 규칙 `suffix3-v2-proposed.1`(AI `windowJudgment`가 있으면 `window-model-v2-proposed.1`). 모델 버전은 embedding/context/prompt/labelGuide 각각1~200자, 선택 judgment |
 
 카운터 overflow는 wrap/음수/잘라내기 금지, 안전중지·명시 오류. 전송 snapshot·측정값과 ACK 현재값을 구분한다. Schema의 정수 최대범위보다 Java long이 크다고 더 큰 값을 허용하지 않는다.
 
@@ -119,8 +119,8 @@ sessionId/visitId/windowId path도 Uuid로 검증한다. Session 생성/종료·
 | BehaviorAck | 같은3값+visitId/updatedAt/applied. 항상 서버 현재값, 적용여부 별도 | updatedAt(최초행) |
 | CompositionRequest | BE apiContractVersion/composeRequestId/sessionId/afterSequence/inputFingerprint/visits. visit은 **visitId/sequence만**; 본문·behavior 전송 안 함 | 없음 |
 | CompositionResponse | AI apiContractVersion/composeRequestId/sessionId/afterSequence/inputFingerprint/composedThroughSequence/windows. window는 visitIds[3]/endVisitId, **BE windowId/index 없음** | 없음, windows=[] 허용 |
-| AnalysisRequest | BE apiContractVersion/analysisId/sessionId/windowId/windowIndex/goalText/inputFingerprint/visits[3]. 각 position/visitId/sequence/title/content/searchQuery/isSearchResultPage/visitedAt | 일반 searchQuery만null. behavior/사람라벨/참여자 입력 금지 |
-| AnalysisResponse | AI apiContractVersion/analysisId/sessionId/windowId/inputFingerprint/pageResults[3]/modelVersions/analyzedAt. page position/visitId/label/semanticRelevance/rationale | 없음. label DIRECT/JUSTIFIED_DETOUR/UNRELATED, cosine finite[-1,1]. state/확률 없음 |
+| AnalysisRequest | BE apiContractVersion/analysisId/sessionId/windowId/windowIndex/goalText/inputFingerprint/visits[3]. 각 position/visitId/sequence/title/content/searchQuery/isSearchResultPage/visitedAt, 선택 domain | 일반 searchQuery만null. domain은 두 단계 판정의 흐름 특징용. behavior/사람라벨/참여자 입력 금지 |
+| AnalysisResponse | AI apiContractVersion/analysisId/sessionId/windowId/inputFingerprint/pageResults[3]/modelVersions/analyzedAt. page position/visitId/label/semanticRelevance/rationale | 없음. label DIRECT/JUSTIFIED_DETOUR/UNRELATED, cosine finite[-1,1]. 선택 windowJudgment{state, probabilities{normal,transition,drift}}(두 단계 판정의 구간 분류기 결과) |
 | WindowState | BE windowId/stateVersion/analysisId/ruleVersion/judgedAt/finalState/behaviorSnapshot[3]/inputFingerprint. snapshot은 visitId+3행동값, duration>=5000. 성공 이력만 저장 | 없음. finalState NORMAL/TRANSITION/DRIFT |
 | CurrentDecision | windowId/windowIndex/stateVersion/analysisId/decisionStatus/finalState/judgedAt/errorCode. COMPLETED는 모든 근거 non-null/errorCode=null | PENDING/FAILED/INVALIDATED는 stateVersion/finalState/judgedAt=null. 분석 ID 미발급이면null, PENDING errorCode=null, 실패/무효화 code필수 |
 | StatusResponse | BE apiContractVersion/sessionId/sessionStatus/currentDecision/lastSuccessfulState/alert. 최신 **구성 Window** 기준, lastSuccessfulState는 참고 | Window없으면currentDecision=null, 과거성공없으면lastSuccessfulState=null, 허용후보없으면alert=null. ENDED는alert=null |

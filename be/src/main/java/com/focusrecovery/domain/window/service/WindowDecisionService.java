@@ -61,12 +61,13 @@ public class WindowDecisionService {
 		String state;
 		try {
 			result = mapper.readValue(analysis.getResponseSnapshot(), V2AnalysisCompletion.class);
-			state = rules.judge(result.pageResults(), snapshot);
+			state = rules.judge(result.pageResults(), snapshot, result.windowJudgment());
 		} catch (RuntimeException e) {
 			window.decisionFailed("AI_INVALID_RESPONSE"); alerts.invalidatePending(windowId, clock.instant()); return;
 		}
-		String fingerprint = json.fingerprint(Map.of("analysisId", analysis.getAnalysisId(), "ruleVersion", FinalStateRules.VERSION, "behaviorSnapshot", snapshot));
-		var saved = history.save(sessionId, windowId, new SaveWindowState(analysis.getAnalysisId(), FinalStateRules.VERSION, state, snapshot, fingerprint));
+		String ruleVersion = rules.version(result.windowJudgment());
+		String fingerprint = json.fingerprint(Map.of("analysisId", analysis.getAnalysisId(), "ruleVersion", ruleVersion, "behaviorSnapshot", snapshot));
+		var saved = history.save(sessionId, windowId, new SaveWindowState(analysis.getAnalysisId(), ruleVersion, state, snapshot, fingerprint));
 		window.decisionCompleted();
 		alerts.createCandidate(session, window, saved.state());
 	}

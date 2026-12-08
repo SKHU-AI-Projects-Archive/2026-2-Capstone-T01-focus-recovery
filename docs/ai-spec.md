@@ -155,9 +155,21 @@ CompositionRequest/Response, AnalysisRequest/Response, FailureResponse는 [Schem
 - 구성은 모델 독립 size3/stride1. 1~256 방문, sparse sequence, tail 최대2·커서 방문·신규 경계를 검사한다. DB prefix 누락과 진짜 tail identity는 BE 책임이다. AI는 UUID/index를 발급하지 않는다.
 - `PageAnalysisModel`은 기존 Qwen3 임베딩과 `LocalContextModel._generate`의 실제 tokenizer/CausalLM 생성을 사용한다. v1 Context 분석·Classifier는 호출하지 않는다. 최초 목표와 3개 페이지 전체 제목·본문·검색어를 JSON으로 전달한다. cosine 임계값으로 라벨을 정하지 않는다.
 - 임베딩 페이지 텍스트는 `{searchQuery,title,content}` JSON, 목표는 별도 인코딩이다. LRU 키에 입력 형식·모델·세션·실제 텍스트를 포함하며 목표별 점수 캐시는 없다. 검색어는 자신의 방문과만 결합한다.
-- 프롬프트 `page-context-v2-proposed.3`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 기본 모델은 Qwen/Qwen3-Embedding-0.6B와 Qwen/Qwen3-4B이며 응답은 실제 인스턴스 설정을 기록한다. 품질 승인/평가된 버전이 아니다.
+- 프롬프트 `page-context-v2-proposed.4`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 기본 모델은 Qwen/Qwen3-Embedding-0.6B와 Qwen/Qwen3-4B이며 응답은 실제 인스턴스 설정을 기록한다. 품질 승인/평가된 버전이 아니다.
 - LLM JSON의 ID·position·라벨·근거를 검증한다. 부적합 출력만 1회 재생성, 재실패·임베딩 오류·비유한 수치는 500이다. v2는 확률·최종 상태·원문 예외를 반환하지 않는다. 생성1024토큰·추론60초·잠금 대기는 개발 한도이며 생성 timeout은 step 단위 soft limit이다.
 - `V2Service.invalidate_visits`는 v2 Registry 전체·공유 임베딩 캐시를 비우고 generation으로 늦은 저장을 막는 내부 격리 hook이다. v1 Registry·학습 Context JSONL·외부 사본 회수와 메모리 보안 삭제는 미구현이다. BE 외부 회수 API와 연결되지 않았으며 삭제 완료를 반환하지 않는다.
 - AI 테스트 220건 통과. 실제 모델 스모크 preflight는 의존성·로컬 가중치 부재로 SKIPPED다. 실제 모델 로드·추론·정확도·우회 판단 품질은 미검증이다.
+
+### 두 단계 판정 (기본값, `AI_V2_JUDGMENT=llm`이면 위의 언어 모델 판정)
+
+- `v2/judgment.py`의 `TwoStageAnalysisModel`. 판정(페이지 라벨·구간 상태)은 언어 모델 없이 한다.
+  - 페이지마다 한 번: 임베딩 코사인(전체 본문), 원래 Qwen3-Reranker-0.6B 점수, 미세조정 재순위 모델 P(무관)(`models/saved_models/qwen3-reranker-focus-ft`), 페이지 판정 신경망(`artifacts/drift_classifier_stacked_page_mlp.joblib`)의 DIRECT:DETOUR 비율. 라벨은 세 확률 중 가장 큰 쪽.
+  - Window마다: 세션 흐름 특징 40개로 구간 분류기(`artifacts/drift_classifier_service_rule_ft.joblib`, xgboost)가 NORMAL/TRANSITION/DRIFT 확률을 내고, DRIFT 확률 ≥ γ면 DRIFT, 아니면 P(T)·τ > P(N)이면 TRANSITION. 응답의 `windowJudgment`로 보낸다.
+  - 특징 계산은 학습 코드와 같다(`tests/test_v2_judgment.py`). 페이지 신경망의 위치 특징만 세션 길이를 미리 알 수 없어 학습 데이터 중앙값(12방문)으로 나눈다. 체류 시간·탭 전환은 쓰지 않는다.
+  - 세션 흐름(지금까지의 점수·도메인)은 프로세스 메모리에 세션별로 둔다. AI를 재시작하면 그 뒤 방문부터 다시 쌓는다. 격리(`invalidate_visits`) 시 모두 지운다.
+- 근거 문장: 언어 모델에 본문을 넣지 않고 목표 + 제목(검색어) + 정해진 라벨·P(무관)·구간 상태만 보내 한국어 짧은 문장(25자 안팎)을 쓰게 한다(`page-rationale-title-v2-proposed.1`). 검증 실패·외국어·시간 초과면 라벨별 기본 문장을 쓴다. 한 페이지의 근거는 처음 한 번만 만든다.
+- 성능(목표 단위 교차검증, 서비스 규칙 정답): TRANSITION F1 0.663 [0.60, 0.73], Macro F1 0.854, 정확도 0.943. 같은 표본의 기존 언어 모델 판정은 0.575 / 0.737 / 0.859.
+- 시간(RTX 4060 Ti, 새 페이지 1개): 판정 약 0.3초 + 근거 약 3.0초(`CONTEXT_USE_4BIT=0`, bf16). 4bit면 근거 약 4.1초. 기존 언어 모델 판정은 3페이지 구간에 약 35초.
+- 모델 경로는 `AI_V2_FT_RERANKER_DIR`, `AI_V2_BASE_RERANKER`, `AI_V2_WINDOW_CLASSIFIER`, `AI_V2_PAGE_MLP`로 바꿀 수 있다. 파일이 없으면 v2는 AI_NOT_READY다.
 
 메모리 registry와 embedding LRU는 재시작·eviction으로 영속 멱등을 보장하지 않으며 BE job·UNIQUE가 기준이다. 기존 Context 중간 enum을 새 페이지 label로 치환하지 않는다. 추론 실패는 일반 메시지로 반환하고 현재 exception str·traceback의 원문 노출 가능성을 후속 수정한다. 회수는 캐시·입출력 snapshot·학습 Context 캐시·Export·모델 artifact 영향까지 처리한다. 방문별 캐시 역색인이 없으면 관련 캐시 전체 폐기 등 검증 가능한 절차가 필요하다. AI·BE·데이터 승인 전 운영 확정 계약이 아니다.
