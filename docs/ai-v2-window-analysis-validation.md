@@ -65,7 +65,7 @@ DTO는 [공통 Schema](contracts/v2/v2.schema.json)의 명명된 `$defs`를 직�
 
 DIRECT/합리적인 배경·비교·선행 학습의 JUSTIFIED_DETOUR/근거 없는 UNRELATED를 페이지별로 설명하도록 한다. cosine 값은 라벨 결정 프롬프트에 넣지 않으며 임계값/이름 치환이 없다. 문서 안의 지시를 데이터로 취급하도록 지시한다. 다만 prompt injection 저항성은 실증 평가하지 않았다.
 
-프롬프트 `page-context-v2-proposed.3`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 응답 embedding/context에는 실제 인스턴스의 model_name/config.version을 기록한다. 프롬프트/guide가 검증·승인되었다는 의미가 아니다. 모델 디렉터리와 선언 모델의 일치·artifact 고정은 운영 준비 시 확인해야 한다.
+프롬프트 `page-context-v2-proposed.4`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 응답 embedding/context에는 실제 인스턴스의 model_name/config.version을 기록한다. 프롬프트/guide가 검증·승인되었다는 의미가 아니다. 모델 디렉터리와 선언 모델의 일치·artifact 고정은 운영 준비 시 확인해야 한다.
 
 출력은 정확한 JSON 하나만 수락한다. 페이지 ID/position·필드·라벨·근거가 잘못되면1회 재생성하고 재실패는500이다. 추론 예외는 정상 라벨로 대체하지 않는다. 근거는1~500자 비공백, 개인정보/민감 원문을 반복하지 않도록 지시하고 이메일/URL/긴 숫자·공백 정리 후40자 연속 원문 인용을 거절한다. 이 검사는 완전한 개인정보 탐지기가 아니며 안전성·의미 있는 근거의 품질은 미검증이다.
 

@@ -21,7 +21,7 @@
 
 ## #89 실제 연동 구현 상태 — 합성 테스트 전용
 
-공식 main `4f9b4fb`의 #85 저장 기반과 #87 AI API를 연결했다. `V2AiClient`는 두 v2 HTTP 응답의 타입·ID·Fingerprint·전체 구성/페이지 대응·시간을 검증하고, `V2Dispatcher`는 영속 dirty/compose/Outbox를 별도 Worker에서 실행한다. 네트워크는 DB 트랜잭션 밖이다. 저장한 AI 결과로 `FinalStateRules`가 `suffix3-v2-proposed.1`을 계산하며, PATCH/finalBehaviors는 포함된 모든 기존 Window를 dirty로 만들어 새 AI 호출 없이 최신 행동으로 재판단한다.
+공식 main `4f9b4fb`의 #85 저장 기반과 #87 AI API를 연결했다. `V2AiClient`는 두 v2 HTTP 응답의 타입·ID·Fingerprint·전체 구성/페이지 대응·시간을 검증하고, `V2Dispatcher`는 영속 dirty/compose/Outbox를 별도 Worker에서 실행한다. 네트워크는 DB 트랜잭션 밖이다. 저장한 AI 결과로 `FinalStateRules`가 `suffix3-v2-proposed.1`을 계산하며(AI 응답에 `windowJudgment`가 있으면 그 상태에 긴 방문 DRIFT 규칙만 더한 `window-model-v2-proposed.1`), PATCH/finalBehaviors는 포함된 모든 기존 Window를 dirty로 만들어 새 AI 호출 없이 최신 행동으로 재판단한다.
 
 판단·상태 이력·dirty 해제·알림 후보는 같은 세션→Window 잠금 트랜잭션이다. 최신 Window/dirty/PENDING/FAILED/INVALIDATED와 과거 성공 참고값을 분리해 조회한다. v2 후보는 windowId+stateVersion, 실제 shown/response는 기존 alertId 기준이다. V12는 v1 analysisId UNIQUE와 이력을 보존하면서 상태 참조·후보 무효화 시각·지연 재시도 시각을 추가한다.
 

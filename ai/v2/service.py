@@ -63,6 +63,7 @@ class V2Service:
         try:
             from models.context import LocalContextModel
             from models.embedding import LocalSemanticEmbeddingModel
+            from v2.judgment import JudgmentModels, TwoStageAnalysisModel, two_stage_enabled
             from v2.model import PageAnalysisModel
             pipeline = legacy_state.pipeline
             embedding = pipeline.embedding_model if pipeline else LocalSemanticEmbeddingModel()
@@ -71,7 +72,10 @@ class V2Service:
             with self.inference_lock:
                 if not pipeline:
                     embedding.warm_up()
-                model = PageAnalysisModel(embedding, context)
+                if two_stage_enabled():
+                    model = TwoStageAnalysisModel(embedding, context, JudgmentModels(embedding))
+                else:
+                    model = PageAnalysisModel(embedding, context)
                 model.warm_up()
             with self.lock:
                 self.model = model
@@ -189,8 +193,8 @@ class V2Service:
         from v2.model import LABEL_GUIDE_VERSION, PROMPT_VERSION, reuse_page_labels
         if not reuse_page_labels():
             return None
-        versions = {"context": model.context.config.version, "prompt": PROMPT_VERSION,
-                    "labelGuide": LABEL_GUIDE_VERSION}
+        versions = getattr(model, "page_versions", None) or {
+            "context": model.context.config.version, "prompt": PROMPT_VERSION, "labelGuide": LABEL_GUIDE_VERSION}
 
         def lookup(visit):
             key = page_label_key(body["sessionId"], body["goalText"], visit, versions)
@@ -241,5 +245,7 @@ class V2Service:
             self.page_labels.clear()
             if self.model is not None:
                 self.model.embedding.invalidate_cache()
+                if hasattr(self.model, "forget"):
+                    self.model.forget()  # Two-stage session history holds per-visit scores.
             if self.result_store is not None:
                 self.result_store.delete_retracted(visit_ids=visit_ids)

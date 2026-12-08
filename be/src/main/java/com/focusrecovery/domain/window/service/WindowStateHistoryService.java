@@ -50,7 +50,7 @@ public class WindowStateHistoryService {
 		var window = windows.findForUpdateByWindowId(windowId).filter(w -> w.getSessionId().equals(sessionId))
 			.orElseThrow(() -> invalid("WINDOW_NOT_FOUND"));
 		if (window.getApiContractVersion() != 2 || window.isInvalidated()) throw invalid("PRIVACY_RETRACTED");
-		if (request == null || request.analysisId() == null || !"suffix3-v2-proposed.1".equals(request.ruleVersion())
+		if (request == null || request.analysisId() == null || !FinalStateRules.VERSIONS.contains(request.ruleVersion())
 			|| request.finalState() == null || !Set.of("NORMAL", "TRANSITION", "DRIFT").contains(request.finalState())
 			|| request.behaviorSnapshot() == null || request.behaviorSnapshot().size() != 3)
 			throw new InvalidRequestException("상태 이력 입력이 유효하지 않습니다.");

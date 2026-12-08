@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.focusrecovery.domain.visit.entity.PageVisit;
 
@@ -11,10 +12,13 @@ public record V2AnalysisInput(int apiContractVersion, UUID analysisId, UUID sess
 	int windowIndex, String goalText, String inputFingerprint, List<Visit> visits) {
 	public record Visit(int position, UUID visitId, int sequence, String title, String content, String searchQuery,
 		@JsonProperty("isSearchResultPage") boolean isSearchResultPage,
-		@JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timezone = "UTC") Instant visitedAt) {
+		@JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timezone = "UTC") Instant visitedAt,
+		// 두 단계 판정의 세션 흐름 특징(새 도메인 비율 등)에만 쓴다. 없으면 보내지 않는다.
+		@JsonInclude(JsonInclude.Include.NON_NULL) String domain) {
 		public static Visit of(int position, PageVisit visit) {
 			return new Visit(position, visit.getVisitId(), visit.getSequence(), visit.getTitle(), visit.getContent(),
-				visit.getSearchQuery(), visit.isSearchResultPage(), visit.getVisitedAt());
+				visit.getSearchQuery(), visit.isSearchResultPage(), visit.getVisitedAt(),
+				visit.getDomain() == null || visit.getDomain().isBlank() || visit.getDomain().length() > 255 ? null : visit.getDomain());
 		}
 	}
 }

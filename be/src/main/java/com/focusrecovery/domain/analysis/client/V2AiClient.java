@@ -58,7 +58,9 @@ public class V2AiClient {
 		require(input != null && input.apiContractVersion() == 2 && input.visits() != null && input.visits().size() == 3);
 		JsonNode body = post("/api/ai/analyses", mapper.writeValueAsString(input));
 		try {
-			fields(body, "apiContractVersion", "analysisId", "sessionId", "windowId", "inputFingerprint", "pageResults", "modelVersions", "analyzedAt");
+			boolean judged = body != null && body.has("windowJudgment");
+			if (judged) fields(body, "apiContractVersion", "analysisId", "sessionId", "windowId", "inputFingerprint", "pageResults", "modelVersions", "analyzedAt", "windowJudgment");
+			else fields(body, "apiContractVersion", "analysisId", "sessionId", "windowId", "inputFingerprint", "pageResults", "modelVersions", "analyzedAt");
 			version(body); id(body.get("analysisId"), input.analysisId()); id(body.get("sessionId"), input.sessionId());
 			id(body.get("windowId"), input.windowId()); hash(body.get("inputFingerprint"), input.inputFingerprint());
 			JsonNode pages = body.get("pageResults"); require(pages.isArray() && pages.size() == 3);
@@ -70,7 +72,18 @@ public class V2AiClient {
 				require(score.isNumber() && Double.isFinite(score.doubleValue()) && score.doubleValue() >= -1 && score.doubleValue() <= 1);
 				text(page.get("rationale"), 1, 500); require(!page.get("rationale").stringValue().isBlank());
 			}
-			JsonNode versions = body.get("modelVersions"); fields(versions, "embedding", "context", "prompt", "labelGuide");
+			JsonNode versions = body.get("modelVersions");
+			if (versions != null && versions.has("judgment")) fields(versions, "embedding", "context", "prompt", "labelGuide", "judgment");
+			else fields(versions, "embedding", "context", "prompt", "labelGuide");
+			if (judged) {
+				JsonNode judgment = body.get("windowJudgment"); fields(judgment, "state", "probabilities");
+				text(judgment.get("state"), 1, 30); require(Set.of("NORMAL", "TRANSITION", "DRIFT").contains(judgment.get("state").stringValue()));
+				JsonNode probabilities = judgment.get("probabilities"); fields(probabilities, "normal", "transition", "drift");
+				for (var entry : probabilities.properties()) {
+					JsonNode p = entry.getValue();
+					require(p.isNumber() && Double.isFinite(p.doubleValue()) && p.doubleValue() >= 0 && p.doubleValue() <= 1);
+				}
+			}
 			for (var entry : versions.properties()) { text(entry.getValue(), 1, 200); require(!entry.getValue().stringValue().isBlank()); }
 			text(body.get("analyzedAt"), 24, 24);
 			String time = body.get("analyzedAt").stringValue();

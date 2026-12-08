@@ -78,7 +78,8 @@ public class V2AnalysisOutboxService {
 			|| !analysis.getInputFingerprint().equals(result.inputFingerprint()) || result.pageResults() == null
 			|| result.pageResults().size() != 3 || result.analyzedAt() == null
 			|| !result.analyzedAt().equals(result.analyzedAt().truncatedTo(ChronoUnit.MILLIS))
-			|| result.modelVersions() == null || !result.modelVersions().keySet().equals(Set.of("embedding", "context", "prompt", "labelGuide"))
+			|| result.modelVersions() == null || !MODEL_VERSION_KEYS.contains(result.modelVersions().keySet())
+			|| (result.windowJudgment() != null && !validJudgment(result.windowJudgment()))
 			|| result.modelVersions().values().stream().anyMatch(v -> v == null || v.isBlank() || v.codePointCount(0, v.length()) > 200))
 			throw conflict("AI_INVALID_RESPONSE");
 		for (int i = 0; i < 3; i++) {
@@ -141,5 +142,13 @@ public class V2AnalysisOutboxService {
 			|| !task.getLeaseUntil().isAfter(now())) throw conflict("ANALYSIS_CLAIM_LOST");
 	}
 	private Instant now() { return clock.instant().truncatedTo(ChronoUnit.MILLIS); }
+	// judgment는 두 단계 판정(구간 분류기) 버전이 있을 때만 붙는다.
+	private static final Set<Set<String>> MODEL_VERSION_KEYS = Set.of(Set.of("embedding", "context", "prompt", "labelGuide"),
+		Set.of("embedding", "context", "prompt", "labelGuide", "judgment"));
+	private static boolean validJudgment(V2AnalysisCompletion.WindowJudgment judgment) {
+		var p = judgment.probabilities();
+		return judgment.state() != null && Set.of("NORMAL", "TRANSITION", "DRIFT").contains(judgment.state()) && p != null
+			&& java.util.stream.DoubleStream.of(p.normal(), p.transition(), p.drift()).allMatch(x -> Double.isFinite(x) && x >= 0 && x <= 1);
+	}
 	private static ConflictException conflict(String code) { return new ConflictException(code, "분석 작업을 적용할 수 없습니다."); }
 }

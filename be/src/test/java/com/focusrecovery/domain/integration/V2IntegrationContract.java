@@ -23,6 +23,7 @@ import com.focusrecovery.domain.visit.service.PageVisitService;
 import com.focusrecovery.domain.visit.dto.*;
 import com.focusrecovery.domain.window.entity.*;
 import com.focusrecovery.domain.window.repository.*;
+import com.focusrecovery.domain.window.service.FinalStateRules;
 import com.focusrecovery.domain.window.service.WindowDecisionService;
 import com.focusrecovery.domain.analysis.client.*;
 import com.focusrecovery.domain.analysis.dto.*;
@@ -100,6 +101,23 @@ abstract class V2IntegrationContract {
 	void code(Runnable work, String code) { assertThatThrownBy(work::run).isInstanceOf(ConflictException.class).extracting("code").isEqualTo(code); }
 	void mutateResponse(Consumer<ObjectNode> mutate) {
 		AI.handler = (path, body) -> { ObjectNode response = (ObjectNode) mapper.readTree(AI.normal(path, body).body()); mutate.accept(response); return new MockV2AiServer.Reply(200, mapper.writeValueAsString(response)); };
+	}
+	ObjectNode judgment(ObjectNode response, String state, double drift) {
+		var judgment = response.putObject("windowJudgment"); judgment.put("state", state);
+		var probabilities = judgment.putObject("probabilities");
+		probabilities.put("normal", 0.1); probabilities.put("transition", 0.2); probabilities.put("drift", drift);
+		((ObjectNode) response.get("modelVersions")).put("judgment", "synthetic-judgment");
+		return judgment;
+	}
+	@Test void aiWindowJudgmentDecidesStateAndLongUnrelatedVisitStillDrifts() {
+		var w = oneWindow();
+		mutateResponse(r -> judgment(r, "TRANSITION", 0.1));
+		analyzeNow(w);
+		assertThat(latest(w).getFinalState()).isEqualTo("TRANSITION");
+		assertThat(latest(w).getRuleVersion()).isEqualTo(FinalStateRules.MODEL_VERSION);
+		assertThat(AI.lastAnalysis.get("visits").get(0).get("domain").stringValue()).isEqualTo("example.org");
+		patch(w.getEndVisitId(), 300000, 2); decisions.process(session, w.getWindowId());
+		assertThat(latest(w).getFinalState()).isEqualTo("DRIFT"); assertThat(latest(w).getId().stateVersion()).isEqualTo(2);
 	}
 	@Test void streamOneToFiveAndSparseSequenceCreatesExactlyThreeWindows() {
 		List<UUID> ids = new ArrayList<>();
@@ -187,7 +205,7 @@ abstract class V2IntegrationContract {
 		// AI_NOT_READY (also "model busy") is polled up to analysis-max-attempts=4, then terminal: a re-run sends nothing.
 		dispatcher.runAnalysis(session, analysis(w2).getAnalysisId()); assertThat(AI.analysisCalls.get()).isEqualTo(1 + 4);
 	}
-	@ParameterizedTest @ValueSource(strings={"version", "hash", "id", "missing", "extra", "position", "duplicate", "reverse", "label", "score", "score-type", "rationale", "model", "timestamp", "calendar", "uuid-case"})
+	@ParameterizedTest @ValueSource(strings={"version", "hash", "id", "missing", "extra", "position", "duplicate", "reverse", "label", "score", "score-type", "rationale", "model", "timestamp", "calendar", "uuid-case", "judgment-state", "judgment-probability", "judgment-extra"})
 	void malformedAnalysisIsNeverPersisted(String mutation) {
 		var w = oneWindow();
 		mutateResponse(r -> {
@@ -201,6 +219,9 @@ abstract class V2IntegrationContract {
 				case "rationale" -> page.put("rationale", " "); case "model" -> ((ObjectNode) r.get("modelVersions")).remove("prompt");
 				case "timestamp" -> r.put("analyzedAt", "2026-11-10T00:00:00Z"); case "calendar" -> r.put("analyzedAt", "2026-02-30T00:00:00.000Z");
 				case "uuid-case" -> page.put("visitId", "INVALID-UUID");
+				case "judgment-state" -> judgment(r, "LOST", 0.5);
+				case "judgment-probability" -> judgment(r, "DRIFT", 1.5);
+				case "judgment-extra" -> judgment(r, "DRIFT", 0.9).put("finalState", "DRIFT");
 			}
 		});
 		analyzeNow(w); assertThat(analysis(w).getErrorCode()).isEqualTo("AI_INVALID_RESPONSE");

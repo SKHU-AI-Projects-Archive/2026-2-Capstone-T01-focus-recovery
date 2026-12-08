@@ -562,6 +562,12 @@
         },
         "visitedAt": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "domain": {
+          "description": "방문 도메인(호스트). 선택. 두 단계 판정의 세션 흐름 특징(새 도메인 비율 등)에만 쓴다.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
         }
       },
       "required": [
@@ -694,6 +700,51 @@
       ],
       "additionalProperties": false
     },
+    "WindowJudgment": {
+      "description": "선택. 두 단계 판정의 구간 분류기 결과. 있으면 BE는 이 상태를 쓰고 긴 방문(300초 이상) DRIFT 규칙만 덧붙인다.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "NORMAL",
+            "TRANSITION",
+            "DRIFT"
+          ]
+        },
+        "probabilities": {
+          "type": "object",
+          "properties": {
+            "normal": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "transition": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "drift": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "normal",
+            "transition",
+            "drift"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "state",
+        "probabilities"
+      ],
+      "additionalProperties": false
+    },
     "AnalysisResponse": {
       "type": "object",
       "properties": {
@@ -742,6 +793,11 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            },
+            "judgment": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             }
           },
           "required": [
@@ -754,6 +810,9 @@
         },
         "analyzedAt": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "windowJudgment": {
+          "$ref": "#/$defs/WindowJudgment"
         }
       },
       "required": [
@@ -813,7 +872,10 @@
           "$ref": "#/$defs/Uuid"
         },
         "ruleVersion": {
-          "const": "suffix3-v2-proposed.1"
+          "enum": [
+            "suffix3-v2-proposed.1",
+            "window-model-v2-proposed.1"
+          ]
         },
         "judgedAt": {
           "$ref": "#/$defs/Timestamp"
